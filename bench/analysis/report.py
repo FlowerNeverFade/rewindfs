@@ -108,6 +108,26 @@ def weak_signature_text(g):
             "对只有两个字节特征的格式不再放行可以消除这个盲区，代价是原地重写这几种文件的正常程序会被计分；这个取舍留作后续工作。")
 
 
+def slow_text(s):
+    """“局限”一章里关于性能的那一条：真实负载的范围与最差的一项，都取自数据。"""
+    rw = (s.get("realworld") or {}).get("ratios") or {}
+    rn = [q["rewind_over_native"] for q in rw.values() if q.get("rewind_over_native")]
+    worst = None
+    for q in s.get("ratios") or []:
+        if q.get("rewind") and q.get("native") and q["labels"].get("backend") == "tmpfs" and q["group"] in ("perf.seq", "perf.rand", "perf.meta"):
+            k = q["native"] / q["rewind"]
+            if worst is None or k > worst[0]:
+                worst = (k, q)
+    text = "大量小文件的创建与删除、小块写、每次提交都 fsync 的数据库负载最吃亏"
+    if rn:
+        text += f"：五种真实工具负载比原生内存盘慢 {min(rn):.1f}–{max(rn):.1f} 倍"
+    if worst and worst[1]["labels"].get("op") == "randwrite" and worst[1]["labels"].get("fsync") == "each":
+        text += f"；单项里最差的是内存盘上每次写都 fsync 的 4 KiB 随机写，慢 {worst[0]:,.0f} 倍（原生内存盘上这个操作只要 {1e6 / worst[1]['native']:.1f} 微秒，而 RewindFS 的每次 fsync 是一次完整的提交）"
+    elif worst:
+        text += f"；单项里最差的慢 {worst[0]:,.0f} 倍"
+    return text + "。元数据类操作的开销多数来自 FUSE 机制本身。"
+
+
 def conclusions(s):
     """第 0 节的要点（README 里的摘要用的是同一份）。"""
     r = R(s, "")
@@ -289,20 +309,34 @@ def build(s, results_dir):
                 rows.append([name, f"{n(nat)}", f"{n(pas)}" if pas else "–", f"{n(rew)}", q["unit"], x(nat / pas) if pas else "–", x(nat / rew), x(pas / rew) if pas else "–"])
             if rows:
                 r.p(f"### {title}", table(["操作", "原生", "FUSE 透传", "RewindFS", "单位", "透传慢了", "RewindFS 慢了", "其中 RewindFS 自己"], rows))
+        r.p("“透传慢了”“RewindFS 慢了”都是相对原生文件系统的倍数，“其中 RewindFS 自己”是 RewindFS 相对透传的倍数。原生文件系统没有“重新挂载”这一档："
+            "“重新挂载后首次读”一行里，原生一栏在内存盘组是页缓存里的读（它的数据本来就在内存里），在磁盘组是把文件逐出页缓存之后的读，两个 FUSE 对象在磁盘组同样逐出了后备文件。")
         sync = r.ratio("perf.rand", op="randwrite", fsync="each", backend="tmpfs") or {}
         sync_ms = f"约 {1000 / sync['rewind']:.1f} 毫秒" if sync.get("rewind") else "不到一毫秒到一毫秒"
         miss = r.ratio("perf.rand", op="randread", cache="miss", backend="tmpfs") or {}
         native_us = f"只要 {1e6 / miss['native']:.1f} 微秒" if miss.get("native") else "只要一两微秒"
+        us_of = lambda q_, kind: (1e6 / q_[kind]) if q_ and q_.get(kind) else None  # noqa: E731   每次操作的微秒数
+        cr, ul = r.ratio("perf.meta", op="create", config="small4k", backend="tmpfs"), r.ratio("perf.meta", op="unlink", config="empty", backend="tmpfs")
+        if us_of(cr, "native") and us_of(cr, "passthru") and us_of(ul, "passthru"):
+            trip = (f"创建一个 4 KiB 的文件在原生内存盘上约 {us_of(cr, 'native'):.0f} 微秒，经过 FUSE（透传）约 {us_of(cr, 'passthru'):.0f} 微秒；删除一个文件是 {us_of(ul, 'native'):.0f} 对 {us_of(ul, 'passthru'):.0f} 微秒——"
+                    "多出来的是每个请求进出一次用户态的往返（一次创建要好几个请求）。")
+        else:
+            trip = "这类操作在原生文件系统上只要几微秒，经过 FUSE 要多出每个请求进出一次用户态的往返。"
+        sw_t = r.ratio("perf.seq", op="seqwrite", bs="1M", pattern="text", backend="tmpfs") or {}
+        sw_r = r.ratio("perf.seq", op="seqwrite", bs="1M", pattern="random", backend="tmpfs") or {}
+        own = (f"在透传之上再慢 {sw_r['passthru'] / sw_r['rewind']:.1f}–{sw_t['passthru'] / sw_t['rewind']:.1f} 倍。" if sw_t.get("rewind") and sw_r.get("rewind") and sw_t.get("passthru") and sw_r.get("passthru") else "")
         r.p(fig("perf-overview-tmpfs", "开销分解"), "怎么读这些数字：",
-            "- **小文件与元数据操作的开销主要来自 FUSE 机制**：`stat`、创建、删除这类操作在原生文件系统上只要几微秒，经过 FUSE 要多一次进出用户态的往返（几十微秒），"
-            "RewindFS 在透传之上再加的部分相对较小。这是所有 FUSE 文件系统共有的代价，与本作品的设计无关。\n"
-            "- **大块顺序写是 RewindFS 自己的工作最重的地方**：每个字节要过内容定义分块、BLAKE3、LZ4，再追加进段文件并写日志。不可压缩数据是最坏情况（LZ4 白忙）。\n"
+            "- **小文件与元数据操作的开销主要来自 FUSE 机制**：" + trip + "RewindFS 在透传之上再加的部分相对较小。这是所有 FUSE 文件系统共有的代价，与本作品的设计无关。\n"
+            "- **大块顺序写**：每个字节要过内容定义分块、BLAKE3、LZ4，再追加进段文件并写日志，" + own
+            + "可压缩的数据更慢，因为瓶颈是 LZ4 压缩（见后面的微基准）；不可压缩的数据写入前先看熵，跳过压缩。\n"
             "- **不开回写缓存是有意的取舍**：每个 `write()` 系统调用对应一次 FUSE 往返，小块写因此明显慢（4 KiB 块顺序写一行）。开启它内核会把自己当作文件大小与 mtime 的唯一权威，"
             "而恢复、撤销恰恰要在内核背后改文件；并且写请求里的进程号不再可靠，按进程归因会失效。\n"
             "- **读路径每个块都校验 CRC32**（M2.3 起）：这一步是有意保留的开销，换来的是磁盘上的数据坏了时得到一个明确的错误而不是错的内容。\n"
             "- **未命中缓存的读要解开一整个数据块**：数据块平均十几 KiB，随机读 4 KiB 也得把所在的块整个读出、校验、解压。内存盘上原生文件系统一次随机读" + native_us + "，"
-            "这一行的倍数因此格外难看；放到真实的磁盘上（下表），介质本身的延迟占了主导，差距明显缩小。\n"
-            "- **每次写都 fsync 的小块写是最吃亏的负载**：一次 `fsync` 就是一次完整的提交——读回并解压被改动处附近的旧块、重新分块、哈希、压缩、追加进段文件、写一条日志并落盘，合计" + sync_ms + "。"
+            "这一行的倍数因此格外难看"
+            + (lambda mn: f"；放到真实的磁盘上，介质本身的延迟占了主导：原生 {n(mn['native'])} 次/秒，RewindFS {n(mn['rewind'])} 次/秒，相差 {mn['native'] / mn['rewind']:.1f} 倍。\n"
+               if mn and mn.get("rewind") and mn.get("native") else "；放到真实的磁盘上，介质本身的延迟占了主导，差距明显缩小。\n")(r.ratio("perf.rand", op="randread", cache="miss", backend="nvme"))
+            + "- **每次写都 fsync 的小块写是最吃亏的负载**：一次 `fsync` 就是一次完整的提交——读回并解压被改动处附近的旧块、重新分块、哈希、压缩、追加进段文件、写一条日志并落盘，合计" + sync_ms + "。"
             "这是“每次保存都是一个可以回去的版本”的直接代价，数据库式的负载（下面的 sqlite）因此最慢。")
         r.p(fig("perf-seq-tmpfs", "顺序读写吞吐"), fig("perf-meta-tmpfs", "元数据操作"), fig("perf-scale-tmpfs", "并发伸缩"),
             "磁盘组的图见 `figures/perf-*-nvme.*`；全部指标（含四分位距、延迟分位数、守护进程 CPU 时间）在 `results/summary.json` 的 `metrics` 与 `results/tables/perf.csv` 里。")
@@ -623,9 +657,11 @@ def build(s, results_dir):
 
     # ── 8 局限 ──
     r.p("## 8. 不利的结果与局限（集中列出）",
-        "- **慢**：见第 3 节。大量小文件的创建与删除、小块写、每次提交都 fsync 的数据库负载，比原生文件系统慢数倍到一个数量级；其中多数来自 FUSE 机制本身。\n"
+        "- **慢**：见第 3 节。" + slow_text(s) + "\n"
         "- **内存**：元数据全部常驻内存，随文件数与版本数增长（第 5 节）。十万个文件、一百多万个版本时守护进程占用几百 MiB。\n"
-        "- **Guardian 是统计方法**：改得比检测窗口慢、带合法文件头的高熵内容、编码成低熵文本的内容都不会触发；原地重新生成一批无格式的高熵文件会被误报（第 6 节）。\n"
+        "- **Guardian 是统计方法**：改得比检测窗口慢、带合法文件头的高熵内容、编码成低熵文本的内容都不会触发；纯随机的内容也有约 0.15% 的概率恰好以一个只有两个字节特征的压缩格式文件头开头，"
+        "那一次改写不计分；原地重新生成一批无格式的高熵文件会被误报（第 6 节）。\n"
+        "- **默认的线程数对单路负载不是最优的**：调度提示只是缓解了核心停在低频的问题，没有根治；单路读写在 2 个线程时仍然更快，而并发负载需要更多线程（第 3 节）。提示本身依赖 Linux 5.3 以上的内核。\n"
         "- **在 FastCDC 没有优势的场景里它确实没有优势**：一大堆小文件、每次只改少数几个（第 4 节）。\n"
         "- **没有实现**：扩展属性与 ACL、`fallocate` 打洞、`O_TMPFILE`；POSIX 文件锁由内核在本地处理。\n"
         "- **评测本身的局限**：机器是多人共用的，测量期间有十几个核的背景负载（每条原始记录都带着当时的 loadavg；同一配置在各对象之间交错执行以摊平波动）；"
