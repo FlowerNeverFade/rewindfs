@@ -155,8 +155,11 @@ def conclusions(s):
                        f"（去重 {x(f['dedup_ratio'])}、LZ4 {x(f['compression_ratio'])}、合计 {x(f['overall_ratio'])}）；连同日志与索引，数据目录共 {f['store_bytes'] / GIB:.2f} GiB。")
     if g.get("detect"):
         d = g["detect"]
-        bullets.append(f"**Guardian**：{d['forms_total']} 种批量覆写形态里 {d['forms_always_detected']} 种每次都被拦住，拦住之前最多 {d['max_files_overwritten_before_denial_when_detected']} 个文件被改写；"
-                       f"所有试验（含没拦住的）恢复之后丢失的文件数最多为 {d['max_files_lost_after_recovery']}。"
+        missed = [f["what"] for f in d.get("forms") or [] if f["detected"] < f["trials"]]
+        lost = d["max_files_lost_after_recovery"]
+        bullets.append(f"**Guardian**：{d['forms_total']} 种批量覆写形态里 {d['forms_always_detected']} 种每次都被拦住，拦住之前最多 {d['max_files_overwritten_before_denial_when_detected']} 个文件被改写"
+                       + ("；没有每次拦住的是“" + "”“".join(missed) + "”" if missed else "") + "。"
+                       + ("所有试验（含没拦住的）恢复之后丢失 0 个文件。" if lost == 0 else f"所有试验（含没拦住的）恢复之后丢失的文件数最多为 {lost}。")
                        + (f"{g['benign']['total']} 种良性负载里 {len(g['benign']['false_alarms'])} 种被误报。" if g.get("benign") else ""))
     seq = r.ratio("perf.seq", op="seqwrite", bs="1M", pattern="text", backend="tmpfs")
     if seq and seq.get("rewind"):
