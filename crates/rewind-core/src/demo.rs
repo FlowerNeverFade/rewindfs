@@ -397,9 +397,19 @@ pub(crate) fn seed_project(fs: &mut Fs, env: &mut ApiEnv) -> Result<ActorId> {
     };
 
     let alice = fs.register_actor(next_pid(), ms(at(620)), "bash", "/usr/bin/bash", "-bash", None, None, Some("alice"))?;
-    let git = fs.register_actor(next_pid(), ms(at(600)), "git", "/usr/bin/git", "git clone https://git.example.com/acme/ledger.git project", Some(alice), None, None)?;
+    let git = fs.register_actor(
+        next_pid(),
+        ms(at(600)),
+        "git",
+        "/usr/bin/git",
+        "git clone https://git.example.com/acme/ledger.git project",
+        Some(alice),
+        None,
+        None,
+    )?;
     let vim1 = fs.register_actor(next_pid(), ms(at(430)), "vim", "/usr/bin/vim", "vim notes/todo.md", Some(alice), None, None)?;
-    let python = fs.register_actor(next_pid(), ms(at(360)), "python3", "/usr/bin/python3", "python3 scripts/export_orders.py --month 2026-11", Some(alice), None, None)?;
+    let python =
+        fs.register_actor(next_pid(), ms(at(360)), "python3", "/usr/bin/python3", "python3 scripts/export_orders.py --month 2026-11", Some(alice), None, None)?;
     let vim2 = fs.register_actor(next_pid(), ms(at(250)), "vim", "/usr/bin/vim", "vim src/main.rs src/config.rs", Some(alice), None, None)?;
     let vim3 = fs.register_actor(next_pid(), ms(at(100)), "vim", "/usr/bin/vim", "vim README.md", Some(alice), None, None)?;
 

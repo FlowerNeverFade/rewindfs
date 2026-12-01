@@ -28,11 +28,22 @@ const MAX_RECORD: u32 = 1 << 30;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum JRec {
     /// 文件系统诞生时写下的第一条记录：创建时间、根目录属主、分块参数。
-    Genesis { time: TimeNs, uid: u32, gid: u32, region_size: u32, chunk_min: u32, chunk_avg: u32, chunk_max: u32 },
+    Genesis {
+        time: TimeNs,
+        uid: u32,
+        gid: u32,
+        region_size: u32,
+        chunk_min: u32,
+        chunk_avg: u32,
+        chunk_max: u32,
+    },
     Txn(Txn),
     Actor(ActorInfo),
     Alert(Alert),
-    AlertState { id: u32, state: u8 },
+    AlertState {
+        id: u32,
+        state: u8,
+    },
 }
 
 pub fn journal_name(epoch: u32) -> String {
@@ -122,13 +133,5 @@ impl Journal {
 }
 
 pub fn genesis(time: TimeNs, uid: u32, gid: u32, p: &ChunkParams) -> JRec {
-    JRec::Genesis {
-        time,
-        uid,
-        gid,
-        region_size: crate::REGION_SIZE as u32,
-        chunk_min: p.min as u32,
-        chunk_avg: p.avg as u32,
-        chunk_max: p.max as u32,
-    }
+    JRec::Genesis { time, uid, gid, region_size: crate::REGION_SIZE as u32, chunk_min: p.min as u32, chunk_avg: p.avg as u32, chunk_max: p.max as u32 }
 }

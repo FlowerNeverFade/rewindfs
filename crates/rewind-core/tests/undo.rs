@@ -89,7 +89,8 @@ fn world() -> World {
     h.actor = setup;
     h.mkdir("/p").unwrap();
     h.mkdir("/p/src").unwrap();
-    for (path, text) in [("/p/x.txt", "original x\n"), ("/p/z.txt", "original z\n"), ("/p/src/main.rs", "fn main() {}\n"), ("/p/src/lib.rs", "pub fn f() {}\n")] {
+    for (path, text) in [("/p/x.txt", "original x\n"), ("/p/z.txt", "original z\n"), ("/p/src/main.rs", "fn main() {}\n"), ("/p/src/lib.rs", "pub fn f() {}\n")]
+    {
         h.create(path).unwrap();
         h.write_file(path, text.as_bytes()).unwrap();
     }

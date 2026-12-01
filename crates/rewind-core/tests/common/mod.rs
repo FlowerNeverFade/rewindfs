@@ -79,7 +79,14 @@ impl Rng {
 }
 
 pub fn small_chunk_opts() -> Options {
-    Options { chunk: ChunkParams::new(256, 1024, 4096), cache_bytes: 8 << 20, segment_max: 1 << 20, threads: 2, guard_mode: GuardMode::Off, ..Options::default() }
+    Options {
+        chunk: ChunkParams::new(256, 1024, 4096),
+        cache_bytes: 8 << 20,
+        segment_max: 1 << 20,
+        threads: 2,
+        guard_mode: GuardMode::Off,
+        ..Options::default()
+    }
 }
 
 /// 把文件系统在 `at` 时刻的样子拍平成参考模型的形式。

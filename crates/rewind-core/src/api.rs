@@ -54,10 +54,8 @@ impl ApiEnv {
 
 /// 该方法是否会修改文件系统（宿主据此决定拿读锁还是写锁）。
 pub fn is_mutating(method: &str) -> bool {
-    matches!(
-        method,
-        "restore" | "undo" | "tag" | "gc" | "checkpoint" | "sync" | "guardian.release" | "guardian.rollback" | "guardian.config" | "actor.label"
-    ) || method.starts_with("fs.")
+    matches!(method, "restore" | "undo" | "tag" | "gc" | "checkpoint" | "sync" | "guardian.release" | "guardian.rollback" | "guardian.config" | "actor.label")
+        || method.starts_with("fs.")
         || method.starts_with("sim.")
 }
 
@@ -567,7 +565,8 @@ pub fn call_read(fs: &Fs, env: &ApiEnv, method: &str, p: &Value) -> Result<Value
             let prefix = p_opt_str(p, "path").map(norm_path);
             let actor = p_actor(p);
             let tree = p_bool(p, "tree", false);
-            let kinds: Option<Vec<OpKind>> = p.get("kinds").and_then(Value::as_array).map(|a| a.iter().filter_map(|k| k.as_str().and_then(OpKind::parse)).collect());
+            let kinds: Option<Vec<OpKind>> =
+                p.get("kinds").and_then(Value::as_array).map(|a| a.iter().filter_map(|k| k.as_str().and_then(OpKind::parse)).collect());
             let mut ops = Vec::new();
             let mut ids = Vec::new();
             for o in st.ops.iter().rev() {

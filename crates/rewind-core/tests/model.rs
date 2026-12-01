@@ -218,7 +218,7 @@ fn dedup_across_files_and_versions() {
     h.create("/a").unwrap();
     h.write_file("/a", &doc).unwrap();
     let one = h.fs.store().stats().unique_bytes;
-    assert!(one >= 400_000 && one < 420_000);
+    assert!((400_000..420_000).contains(&one));
     // 一模一样的副本：一个新块都不需要。
     h.create("/b").unwrap();
     h.write_file("/b", &doc).unwrap();

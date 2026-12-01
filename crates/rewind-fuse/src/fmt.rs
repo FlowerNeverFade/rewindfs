@@ -167,12 +167,7 @@ pub fn format_status(info: &Value, stats: &Value, guard: &Value, st: Style) -> S
     if let Some(p) = info.get("store").and_then(Value::as_str) {
         o.push_str(&format!("  {}  {p}\n", pad("store", 10)));
     }
-    o.push_str(&format!(
-        "  {}  {}   {}\n",
-        pad("head", 10),
-        st.orange(&format!("@{head}")),
-        st.dim(&format!("history from @{}", u(info, "horizon_seq")))
-    ));
+    o.push_str(&format!("  {}  {}   {}\n", pad("head", 10), st.orange(&format!("@{head}")), st.dim(&format!("history from @{}", u(info, "horizon_seq")))));
     o.push_str(&format!(
         "  {}  {} files · {} dirs · {} versions · {} actors\n",
         pad("contents", 10),

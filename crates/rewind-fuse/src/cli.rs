@@ -248,7 +248,10 @@ pub fn diff(c: &Client, a: &Args) -> Result<(), String> {
         "{} → {}   {} added, {} deleted, {} modified, {} renamed\n",
         st.cyan(&format!("@{}", res["from_seq"])),
         st.orange(&format!("@{}", res["to_seq"])),
-        s["added"], s["deleted"], s["modified"], s["renamed"]
+        s["added"],
+        s["deleted"],
+        s["modified"],
+        s["renamed"]
     ));
     out(&fmt::format_changes(&res["changes"], st, 200));
     Ok(())
@@ -294,11 +297,14 @@ pub fn restore(c: &Client, a: &Args) -> Result<(), String> {
     if n == 0 {
         out(&format!("nothing to do: {path} is already identical to its state at {}\n", st.cyan(&format!("@{}", res["at_seq"]))));
     } else if dry {
-        out(&st.yellow(&format!("dry run: would restore {} file(s), {} dir(s), remove {} newer item(s) — back to @{}\n", s["files"], s["dirs"], s["deleted"], res["at_seq"])));
+        out(&st.yellow(&format!(
+            "dry run: would restore {} file(s), {} dir(s), remove {} newer item(s) — back to @{}\n",
+            s["files"], s["dirs"], s["deleted"], res["at_seq"]
+        )));
     } else {
         out(&st.green(&format!(
-            "✔ restored {path} to {}: {} file(s), {} dir(s), {} — as transaction @{} (no data was copied)\n",
-            format!("@{}", res["at_seq"]),
+            "✔ restored {path} to @{}: {} file(s), {} dir(s), {} — as transaction @{} (no data was copied)\n",
+            res["at_seq"],
             s["files"],
             s["dirs"],
             fmt::human_bytes(s["bytes"].as_u64().unwrap_or(0)),
@@ -395,7 +401,12 @@ pub fn tag(c: &Client, a: &Args) -> Result<(), String> {
         None => {
             let res = c.call("tags", json!({}))?;
             for t in res["tags"].as_array().cloned().unwrap_or_default() {
-                out(&format!("{:>8}  {}  {}\n", format!("@{}", t["seq"]), fmt::time_of(t["time_ms"].as_i64().unwrap_or(0), true), t["name"].as_str().unwrap_or("")));
+                out(&format!(
+                    "{:>8}  {}  {}\n",
+                    format!("@{}", t["seq"]),
+                    fmt::time_of(t["time_ms"].as_i64().unwrap_or(0), true),
+                    t["name"].as_str().unwrap_or("")
+                ));
             }
         }
     }

@@ -183,10 +183,7 @@ pub(crate) fn join_path(dir: &str, name: &[u8]) -> String {
 impl Fs {
     /// 打开（或新建）一个文件系统。`now` 仅在新建时用作根目录的时间戳。
     pub fn open(backend: Arc<dyn Backend>, opts: Options, now: TimeNs) -> Result<Fs> {
-        let store = ChunkStore::open(
-            backend.clone(),
-            StoreOptions { compress: opts.compress, segment_max: opts.segment_max, cache_bytes: opts.cache_bytes },
-        )?;
+        let store = ChunkStore::open(backend.clone(), StoreOptions { compress: opts.compress, segment_max: opts.segment_max, cache_bytes: opts.cache_bytes })?;
         let objects = backend.list()?;
         // 选定要采用的 epoch。一个 epoch 可用的条件是：有它的检查点，或者它是最初的那份日志
         // （里面有创世记录）。“只有日志、没有检查点”的更高 epoch 是切换检查点时中断留下的空壳，
@@ -394,10 +391,7 @@ impl Fs {
 
     pub fn readdir(&self, ino: Ino, at: Option<Seq>) -> Result<Vec<DirItem>> {
         let list = self.st.list(ino, at)?;
-        Ok(list
-            .into_iter()
-            .filter_map(|(name, ino)| self.st.inodes.get(&ino).map(|i| DirItem { name, ino, kind: i.kind }))
-            .collect())
+        Ok(list.into_iter().filter_map(|(name, ino)| self.st.inodes.get(&ino).map(|i| DirItem { name, ino, kind: i.kind })).collect())
     }
 
     pub fn readlink(&self, ino: Ino, at: Option<Seq>) -> Result<Arc<[u8]>> {
@@ -558,7 +552,13 @@ impl Fs {
             let v = inode.latest();
             tx.sum = Summary::new(ino, join_path(&tx.st.path_of(parent, None), name));
             tx.sum.size_before = v.size;
-            tx.obs = Some(ObsExtra { parent, old_entropy: entropy_from_u8(v.entropy), old_magic: Magic::from_u8(v.magic), new_magic: Magic::Unknown, replaced: false });
+            tx.obs = Some(ObsExtra {
+                parent,
+                old_entropy: entropy_from_u8(v.entropy),
+                old_magic: Magic::from_u8(v.magic),
+                new_magic: Magic::Unknown,
+                replaced: false,
+            });
             tx.exec(Prim::Unlink { parent, name: name.to_vec() })
         })?;
         self.run_pending_rollback(ctx.now);

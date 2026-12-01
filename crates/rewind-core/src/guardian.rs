@@ -379,15 +379,7 @@ impl Guardian {
         if let Some((score, reason, type_lost)) = hit {
             verdict.suspicious = true;
             w.episode.get_or_insert(o.seq);
-            w.events.push_back(Ev {
-                time: o.time,
-                ino: o.ino,
-                score,
-                reason,
-                type_lost,
-                shared: o.shared.unwrap_or(0.0),
-                path: o.path.to_string(),
-            });
+            w.events.push_back(Ev { time: o.time, ino: o.ino, score, reason, type_lost, shared: o.shared.unwrap_or(0.0), path: o.path.to_string() });
         }
 
         // “批量删除”只提示、不熔断：`rm -rf` 是再正常不过的操作，而且删掉的东西都找得回来。

@@ -135,15 +135,7 @@ struct FaultyFile {
 
 impl FaultyBackend {
     pub fn new(seed: u64) -> FaultyBackend {
-        FaultyBackend {
-            inner: Mutex::new(FaultyState {
-                files: BTreeMap::new(),
-                writes: 0,
-                crash_after: None,
-                crashed: false,
-                rng: seed | 1,
-            }),
-        }
+        FaultyBackend { inner: Mutex::new(FaultyState { files: BTreeMap::new(), writes: 0, crash_after: None, crashed: false, rng: seed | 1 }) }
     }
     /// 在第 `n` 次写入类操作（append / put / truncate / remove）时“掉电”。
     pub fn crash_after_writes(&self, n: u64) {
@@ -363,8 +355,7 @@ mod dir {
         }
         fn read_at(&self, name: &str, off: u64, buf: &mut [u8]) -> Result<()> {
             let f = self.reader(name)?;
-            f.read_exact_at(buf, off)
-                .map_err(|e| FsError::with(Errno::EIO, format!("read {name}@{off}+{}: {e}", buf.len())))
+            f.read_exact_at(buf, off).map_err(|e| FsError::with(Errno::EIO, format!("read {name}@{off}+{}: {e}", buf.len())))
         }
         fn append(&self, name: &str, data: &[u8]) -> Result<u64> {
             let h = self.writer(name)?;

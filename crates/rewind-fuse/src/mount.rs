@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// 挂载成功后交给主流程的东西：FUSE 会话、共享状态、失效通知的接收端、HTTP 监听套接字、数据目录的锁。
+type Mounted = (Session<RewindFs>, Arc<Shared>, mpsc::Receiver<rewind_core::state::Inval>, TcpListener, std::fs::File);
+
 pub struct MountArgs {
     pub store: PathBuf,
     pub mountpoint: PathBuf,
@@ -82,7 +85,7 @@ pub fn run(args: MountArgs) -> Result<(), String> {
         msg
     };
 
-    let result = (|| -> Result<(Session<RewindFs>, Arc<Shared>, mpsc::Receiver<rewind_core::state::Inval>, TcpListener, std::fs::File), String> {
+    let result = (|| -> Result<Mounted, String> {
         let lock = sys::lock_store(&store).map_err(|e| format!("{}: {e}", store.display()))?;
         let backend = Arc::new(DirBackend::open(&store).map_err(|e| e.to_string())?);
         let opts = Options {
@@ -99,7 +102,16 @@ pub fn run(args: MountArgs) -> Result<(), String> {
         let mut fs = Fs::open(backend, opts, sys::now_ns()).map_err(|e| format!("cannot open store: {e}"))?;
         eprintln!("rewind: opened {} at @{} in {:.0} ms", store.display(), fs.head(), t0.elapsed().as_secs_f64() * 1e3);
         let api_actor = fs
-            .register_actor(sys::getpid(), sys::now_ns() / 1_000_000, "rewind", &sys::proc_exe(sys::getpid()), "rewind (command line / dashboard)", None, None, Some("rewind"))
+            .register_actor(
+                sys::getpid(),
+                sys::now_ns() / 1_000_000,
+                "rewind",
+                &sys::proc_exe(sys::getpid()),
+                "rewind (command line / dashboard)",
+                None,
+                None,
+                Some("rewind"),
+            )
             .map_err(|e| e.to_string())?;
 
         let listener = TcpListener::bind(&args.http).map_err(|e| format!("cannot listen on {}: {e}", args.http))?;

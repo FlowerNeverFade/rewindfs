@@ -151,9 +151,7 @@ impl ChunkStore {
             opts,
             index: (0..SHARDS).map(|_| RwLock::new(HashMapByHash::default())).collect(),
             writer: Mutex::new(Writer { seg: 1, len: 0, unsynced: false, entries: Vec::new() }),
-            cache: (0..CACHE_SHARDS)
-                .map(|_| Mutex::new(CacheShard::new(opts.cache_bytes / CACHE_SHARDS)))
-                .collect(),
+            cache: (0..CACHE_SHARDS).map(|_| Mutex::new(CacheShard::new(opts.cache_bytes / CACHE_SHARDS))).collect(),
             chunks: AtomicU64::new(0),
             unique_bytes: AtomicU64::new(0),
             stored_bytes: AtomicU64::new(0),
@@ -397,8 +395,9 @@ impl ChunkStore {
     fn decode(&self, hash: &Hash, loc: &Loc, payload: Vec<u8>) -> Result<Vec<u8>> {
         let raw = match loc.codec {
             CODEC_RAW => payload,
-            CODEC_LZ4 => lz4_flex::block::decompress(&payload, loc.raw_len as usize)
-                .map_err(|e| FsError::with(Errno::EIO, format!("chunk {hash:?}: lz4: {e}")))?,
+            CODEC_LZ4 => {
+                lz4_flex::block::decompress(&payload, loc.raw_len as usize).map_err(|e| FsError::with(Errno::EIO, format!("chunk {hash:?}: lz4: {e}")))?
+            }
             c => return Err(FsError::with(Errno::EIO, format!("chunk {hash:?}: unknown codec {c}"))),
         };
         if raw.len() != loc.raw_len as usize {
@@ -415,9 +414,7 @@ impl ChunkStore {
             return Ok(d);
         }
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
-        let loc = self
-            .locate(hash)
-            .ok_or_else(|| FsError::with(Errno::EIO, format!("chunk {hash:?} missing from store")))?;
+        let loc = self.locate(hash).ok_or_else(|| FsError::with(Errno::EIO, format!("chunk {hash:?} missing from store")))?;
         let payload = self.read_payload(&loc)?;
         // 记录头里存了 CRC，但为了少一次读盘，这里校验的是“解压能否成功 + 长度”；
         // 对未压缩的块，重新读头校验 CRC 的代价和收益不成比例，交给 fsck。

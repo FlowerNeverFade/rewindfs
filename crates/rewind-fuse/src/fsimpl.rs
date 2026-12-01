@@ -25,8 +25,8 @@ use crate::shared::*;
 use crate::sys;
 use fuser::{
     Errno as FErrno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, InitFlags, KernelConfig, OpenAccMode, OpenFlags, Owner,
-    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite,
-    Request, TimeOrNow, WriteFlags,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request,
+    TimeOrNow, WriteFlags,
 };
 use rewind_core::fs::{Fs, SetAttr, Stat, RENAME_EXCHANGE, RENAME_NOREPLACE};
 use rewind_core::state::Inval;
@@ -236,7 +236,13 @@ impl RewindFs {
             ctime: now,
             crtime: now,
             kind: if is_dir { FileType::Directory } else { FileType::RegularFile },
-            perm: if is_dir { 0o555 } else if v == V_ENDPOINT { 0o400 } else { 0o444 },
+            perm: if is_dir {
+                0o555
+            } else if v == V_ENDPOINT {
+                0o400
+            } else {
+                0o444
+            },
             nlink: if is_dir { 2 } else { 1 },
             uid: self.sh.cfg.owner_uid,
             gid: self.sh.cfg.owner_gid,
@@ -310,7 +316,17 @@ impl RewindFs {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make_node(&self, req: &Request, parent: u64, name: &OsStr, kind: Kind, mode: u32, rdev: u32, target: Option<&[u8]>, owner: Owner) -> Result<(FileAttr, Duration, Duration)> {
+    fn make_node(
+        &self,
+        req: &Request,
+        parent: u64,
+        name: &OsStr,
+        kind: Kind,
+        mode: u32,
+        rdev: u32,
+        target: Option<&[u8]>,
+        owner: Owner,
+    ) -> Result<(FileAttr, Duration, Duration)> {
         let parent = self.live(parent)?;
         self.check_name(parent, name.as_bytes())?;
         let ctx = self.ctx(req, Some(owner));
@@ -388,7 +404,11 @@ impl RewindFs {
                 out.extend(self.sh.fs_read().readdir(i, None)?.into_iter().map(|e| DirEntry { ino: e.ino, kind: e.kind, name: e.name.to_vec() }));
             }
             Node::View { slot, seq, ino } => {
-                out.extend(self.sh.fs_read().readdir(ino, Some(seq))?.into_iter().map(|e| DirEntry { ino: view_ino(slot, e.ino), kind: e.kind, name: e.name.to_vec() }));
+                out.extend(self.sh.fs_read().readdir(ino, Some(seq))?.into_iter().map(|e| DirEntry {
+                    ino: view_ino(slot, e.ino),
+                    kind: e.kind,
+                    name: e.name.to_vec(),
+                }));
             }
             Node::Virt(V_DIR) => {
                 out.push(DirEntry { ino: V_AT, kind: Kind::Dir, name: b"at".to_vec() });
@@ -438,10 +458,10 @@ impl Filesystem for RewindFs {
     fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
         // 能力协商：只申请内核支持的那些。
         let wanted = [
-            InitFlags::FUSE_ATOMIC_O_TRUNC,   // O_TRUNC 随 open 一起到达：“清空 + 写入”只产生一个版本
-            InitFlags::FUSE_PARALLEL_DIROPS,  // 同一目录下的 lookup / readdir 可并行
-            InitFlags::FUSE_AUTO_INVAL_DATA,  // mtime / 大小变化时内核自动丢弃过期的页缓存
-            InitFlags::FUSE_DO_READDIRPLUS,   // readdir 顺带返回属性，ls -l 不必逐个 lookup
+            InitFlags::FUSE_ATOMIC_O_TRUNC,  // O_TRUNC 随 open 一起到达：“清空 + 写入”只产生一个版本
+            InitFlags::FUSE_PARALLEL_DIROPS, // 同一目录下的 lookup / readdir 可并行
+            InitFlags::FUSE_AUTO_INVAL_DATA, // mtime / 大小变化时内核自动丢弃过期的页缓存
+            InitFlags::FUSE_DO_READDIRPLUS,  // readdir 顺带返回属性，ls -l 不必逐个 lookup
             InitFlags::FUSE_READDIRPLUS_AUTO,
             InitFlags::FUSE_CACHE_SYMLINKS,
         ];
@@ -595,7 +615,17 @@ impl Filesystem for RewindFs {
         }
     }
 
-    fn rename(&self, req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, _owner: Option<Owner>, reply: ReplyEmpty) {
+    fn rename(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+        _owner: Option<Owner>,
+        reply: ReplyEmpty,
+    ) {
         let _t = self.sh.perf.time(OP_RENAME);
         let res = (|| -> Result<()> {
             let (p, np) = (self.live(parent.0)?, self.live(newparent.0)?);
@@ -724,7 +754,18 @@ impl Filesystem for RewindFs {
         });
     }
 
-    fn write(&self, req: &Request, ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], write_flags: WriteFlags, _flags: OpenFlags, _lock: Option<fuser::LockOwner>, reply: ReplyWrite) {
+    fn write(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        write_flags: WriteFlags,
+        _flags: OpenFlags,
+        _lock: Option<fuser::LockOwner>,
+        reply: ReplyWrite,
+    ) {
         let _t = self.sh.perf.time(OP_WRITE);
         let res = (|| -> Result<()> {
             let ino = self.live(ino.0)?;
@@ -855,7 +896,10 @@ impl Filesystem for RewindFs {
         // 先拍下“未提交写入”的快照（需要文件锁），再拿文件系统读锁 —— 顺序不能反。
         let dirty: HashMap<Ino, (u64, TimeNs)> = {
             let files: Vec<(Ino, Arc<std::sync::Mutex<FileState>>)> = self.sh.files.read().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
-            files.into_iter().filter_map(|(ino, f)| f.lock().ok().and_then(|st| st.wbuf.as_ref().filter(|w| w.is_dirty()).map(|w| (ino, (w.size, st.mtime))))).collect()
+            files
+                .into_iter()
+                .filter_map(|(ino, f)| f.lock().ok().and_then(|st| st.wbuf.as_ref().filter(|w| w.is_dirty()).map(|w| (ino, (w.size, st.mtime)))))
+                .collect()
         };
         let node = self.node(ino.0);
         let fs = self.sh.fs_read();

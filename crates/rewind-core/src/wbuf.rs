@@ -440,9 +440,9 @@ mod tests {
         let mut rng = Rng(0x1234_5678_9ABC_DEF1);
         for round in 0..200 {
             let base: Vec<u8> = {
-                        let n = rng.below(5000) as usize;
-                        rng.bytes(n)
-                    };
+                let n = rng.below(5000) as usize;
+                rng.bytes(n)
+            };
             let mut model = base.clone();
             // 区的粒度在“很小”和“默认”之间轮换，把区边界上的拆分与合并反复演练。
             let region = [512u64, 4096, 1 << 22][round % 3];
@@ -514,9 +514,9 @@ mod tests {
                         1 => {
                             // 追加
                             let data = {
-                        let n = 1 + rng.below(20_000) as usize;
-                        rng.bytes(n)
-                    };
+                                let n = 1 + rng.below(20_000) as usize;
+                                rng.bytes(n)
+                            };
                             let off = new_model.len().min(region_cap as usize - data.len());
                             wb.write(off as u64, &data);
                             if new_model.len() < off + data.len() {
@@ -526,9 +526,9 @@ mod tests {
                         }
                         _ => {
                             let data = {
-                        let n = 1 + rng.below(6000) as usize;
-                        rng.bytes(n)
-                    };
+                                let n = 1 + rng.below(6000) as usize;
+                                rng.bytes(n)
+                            };
                             let off = rng.below((region_cap as usize - data.len()) as u64) as usize;
                             wb.write(off as u64, &data);
                             if new_model.len() < off + data.len() {

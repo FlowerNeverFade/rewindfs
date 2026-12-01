@@ -263,18 +263,51 @@ impl Summary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Prim {
     /// 新建 inode（初始 nlink = 0，随后由 `Link` 挂到目录里）。
-    NewInode { ino: Ino, kind: Kind, attr: Attr, target: Option<Vec<u8>> },
+    NewInode {
+        ino: Ino,
+        kind: Kind,
+        attr: Attr,
+        target: Option<Vec<u8>>,
+    },
     /// 在目录 `parent` 中把 `name` 绑定到 `ino`。
-    Link { parent: Ino, name: Vec<u8>, ino: Ino },
+    Link {
+        parent: Ino,
+        name: Vec<u8>,
+        ino: Ino,
+    },
     /// 解除目录 `parent` 中 `name` 的绑定。
-    Unlink { parent: Ino, name: Vec<u8> },
-    SetAttr { ino: Ino, mode: Option<u32>, uid: Option<u32>, gid: Option<u32>, atime: Option<TimeNs>, mtime: Option<TimeNs> },
+    Unlink {
+        parent: Ino,
+        name: Vec<u8>,
+    },
+    SetAttr {
+        ino: Ino,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        atime: Option<TimeNs>,
+        mtime: Option<TimeNs>,
+    },
     /// 替换文件内容：新长度 + 被替换的逻辑区（空列表 = 空洞）。未列出的区沿用旧版本。
-    SetContent { ino: Ino, size: u64, regions: Vec<(u32, Vec<ChunkRef>)>, entropy: u8, magic: u8, mtime: Option<TimeNs> },
+    SetContent {
+        ino: Ino,
+        size: u64,
+        regions: Vec<(u32, Vec<ChunkRef>)>,
+        entropy: u8,
+        magic: u8,
+        mtime: Option<TimeNs>,
+    },
     /// 把 `ino` 的内容（以及可选的属性）设为 `(from_ino, from_seq)` 那个版本的 —— 恢复 / 撤销用。
     /// 只复制引用，不复制数据。
-    CopyVersion { ino: Ino, from_ino: Ino, from_seq: Seq, meta: bool },
-    Tag { name: String },
+    CopyVersion {
+        ino: Ino,
+        from_ino: Ino,
+        from_seq: Seq,
+        meta: bool,
+    },
+    Tag {
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -411,7 +444,7 @@ impl State {
     pub fn lookup(&self, dir: Ino, name: &[u8], at: Option<Seq>) -> Result<Ino> {
         let d = self.inode(dir)?.dir()?;
         if let Some(e) = d.live.get(name) {
-            if at.map_or(true, |s| e.born <= s) {
+            if at.is_none_or(|s| e.born <= s) {
                 return Ok(e.ino);
             }
         }
@@ -433,8 +466,7 @@ impl State {
         match at {
             None => Ok(d.live.iter().map(|(n, e)| (n.clone(), e.ino)).collect()),
             Some(s) => {
-                let mut out: Vec<(Name, Ino)> =
-                    d.live.iter().filter(|(_, e)| e.born <= s).map(|(n, e)| (n.clone(), e.ino)).collect();
+                let mut out: Vec<(Name, Ino)> = d.live.iter().filter(|(_, e)| e.born <= s).map(|(n, e)| (n.clone(), e.ino)).collect();
                 for (n, list) in &d.dead {
                     let i = list.partition_point(|e| e.born <= s);
                     if i > 0 && s < list[i - 1].died {

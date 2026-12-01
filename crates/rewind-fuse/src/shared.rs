@@ -388,8 +388,27 @@ pub fn split_view_ino(fuse_ino: u64) -> (u32, Ino) {
 // ───────────────────────────── 时延统计 ─────────────────────────────
 
 pub const OPS: [&str; 21] = [
-    "lookup", "getattr", "setattr", "readlink", "mknod", "mkdir", "unlink", "rmdir", "symlink", "rename", "link", "open", "read", "write", "flush",
-    "release", "fsync", "readdir", "create", "commit", "write.buffer",
+    "lookup",
+    "getattr",
+    "setattr",
+    "readlink",
+    "mknod",
+    "mkdir",
+    "unlink",
+    "rmdir",
+    "symlink",
+    "rename",
+    "link",
+    "open",
+    "read",
+    "write",
+    "flush",
+    "release",
+    "fsync",
+    "readdir",
+    "create",
+    "commit",
+    "write.buffer",
 ];
 const BUCKETS: usize = 160;
 
@@ -406,7 +425,12 @@ struct OpStat {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { stats: OPS.iter().map(|_| OpStat { count: AtomicU64::new(0), total_ns: AtomicU64::new(0), hist: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect() }).collect() }
+        Perf {
+            stats: OPS
+                .iter()
+                .map(|_| OpStat { count: AtomicU64::new(0), total_ns: AtomicU64::new(0), hist: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect() })
+                .collect(),
+        }
     }
 }
 

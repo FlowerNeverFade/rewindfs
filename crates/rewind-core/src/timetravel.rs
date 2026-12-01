@@ -228,7 +228,15 @@ impl Fs {
                 let (Some(va), Some(vb)) = (ia.version_at(from), ib.version_at(to)) else { return };
                 if ia.kind != ib.kind {
                     // 类型变了（比如文件变成了目录）：旧的整棵算删除，新的整棵算新增。
-                    out.push(Change { path: path.to_string(), change: ChangeKind::Type, kind: ib.kind, from_path: None, size_from: va.size, size_to: vb.size, ino: y });
+                    out.push(Change {
+                        path: path.to_string(),
+                        change: ChangeKind::Type,
+                        kind: ib.kind,
+                        from_path: None,
+                        size_from: va.size,
+                        size_to: vb.size,
+                        ino: y,
+                    });
                     for (inode, at, change) in [(ia, from, ChangeKind::Deleted), (ib, to, ChangeKind::Added)] {
                         if inode.kind == Kind::Dir {
                             if let Ok(list) = self.st.list(inode.ino, at) {
@@ -243,7 +251,15 @@ impl Fs {
                 let meta_differs = va.attr.mode != vb.attr.mode || va.attr.uid != vb.attr.uid || va.attr.gid != vb.attr.gid;
                 if ia.kind == Kind::Dir {
                     if meta_differs {
-                        out.push(Change { path: path.to_string(), change: ChangeKind::Modified, kind: Kind::Dir, from_path: None, size_from: 0, size_to: 0, ino: y });
+                        out.push(Change {
+                            path: path.to_string(),
+                            change: ChangeKind::Modified,
+                            kind: Kind::Dir,
+                            from_path: None,
+                            size_from: 0,
+                            size_to: 0,
+                            ino: y,
+                        });
                     }
                     let la = self.st.list(x, from).unwrap_or_default();
                     let lb = self.st.list(y, to).unwrap_or_default();
@@ -274,7 +290,15 @@ impl Fs {
                 } else {
                     let same = (x == y && va.seq == vb.seq) || (va.size == vb.size && !meta_differs && Self::content_equal(&va.content, &vb.content));
                     if !same {
-                        out.push(Change { path: path.to_string(), change: ChangeKind::Modified, kind: ib.kind, from_path: None, size_from: va.size, size_to: vb.size, ino: y });
+                        out.push(Change {
+                            path: path.to_string(),
+                            change: ChangeKind::Modified,
+                            kind: ib.kind,
+                            from_path: None,
+                            size_from: va.size,
+                            size_to: vb.size,
+                            ino: y,
+                        });
                     }
                 }
             }
@@ -366,9 +390,10 @@ impl Fs {
         let (parent, name): (Ino, Vec<u8>) = if is_root {
             (0, Vec::new())
         } else {
-            let (p, n) = self.st.resolve_parent(path, None).map_err(|_| {
-                FsError::with(Errno::ENOENT, "the parent directory does not exist now; restore the parent directory instead")
-            })?;
+            let (p, n) = self
+                .st
+                .resolve_parent(path, None)
+                .map_err(|_| FsError::with(Errno::ENOENT, "the parent directory does not exist now; restore the parent directory instead"))?;
             (p, n.as_bytes().to_vec())
         };
         let norm = if is_root { "/".to_string() } else { format!("/{}", path.trim_matches('/')) };
@@ -510,9 +535,8 @@ impl Fs {
         let is_member = |a: ActorId| member.get(a as usize).copied().unwrap_or(false);
         // 某个 seq 的事务是否属于“要撤销的那批”。
         let is_ours = |seq: Seq| seq > lo && seq <= hi && st.actor_of_seq(seq).is_some_and(is_member);
-        let actor_name = |seq: Seq| -> String {
-            st.actor_of_seq(seq).and_then(|a| st.actor(a)).map(|a| format!("{}[{}]", a.comm, a.pid)).unwrap_or_else(|| "?".into())
-        };
+        let actor_name =
+            |seq: Seq| -> String { st.actor_of_seq(seq).and_then(|a| st.actor(a)).map(|a| format!("{}[{}]", a.comm, a.pid)).unwrap_or_else(|| "?".into()) };
         let alive = |ino: Ino| ino == ROOT_INO || st.inodes.get(&ino).is_some_and(|i| i.latest().nlink > 0);
         // 这个 inode 是否被“别人”改过内容。
         let touched_by_others = |ino: Ino| -> Option<Seq> {
@@ -701,11 +725,27 @@ impl Fs {
         let mut raw: Vec<Change> = Vec::new();
         for o in plan.dels.iter().chain(plan.unbinds.iter()) {
             let inode = &st.inodes[&o.ino];
-            raw.push(Change { path: o.path.clone(), change: ChangeKind::Deleted, kind: inode.kind, from_path: None, size_from: inode.latest().size, size_to: 0, ino: o.ino });
+            raw.push(Change {
+                path: o.path.clone(),
+                change: ChangeKind::Deleted,
+                kind: inode.kind,
+                from_path: None,
+                size_from: inode.latest().size,
+                size_to: 0,
+                ino: o.ino,
+            });
         }
         for o in &plan.binds {
             let inode = &st.inodes[&o.ino];
-            raw.push(Change { path: o.path.clone(), change: ChangeKind::Added, kind: inode.kind, from_path: None, size_from: 0, size_to: inode.latest().size, ino: o.ino });
+            raw.push(Change {
+                path: o.path.clone(),
+                change: ChangeKind::Added,
+                kind: inode.kind,
+                from_path: None,
+                size_from: 0,
+                size_to: inode.latest().size,
+                ino: o.ino,
+            });
         }
         plan.changes.extend(Self::fold_renames(raw));
         Ok(plan)

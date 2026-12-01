@@ -84,7 +84,8 @@ fn seeded_project_has_files_history_and_actors() {
     assert_eq!(info["config"]["chunk_avg"], 1024);
     assert!(info["head_seq"].as_u64().unwrap() > 30);
 
-    let root: Vec<String> = sim.ok("tree", json!({"path": "/"}))["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+    let root: Vec<String> =
+        sim.ok("tree", json!({"path": "/"}))["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(root, ["notes", "photos", "project"]);
     assert!(sim.text("/project/README.md").contains("acme-ledger"));
     assert!(sim.text("/project/src/main.rs").contains("dry_run"));
@@ -173,7 +174,10 @@ fn scenario_runaway_agent() {
     let mut sim = Sim::new();
     let alice = sim.env.actor;
     let before = sim.snapshot("/project");
-    let agent = sim.ok("sim.actor", json!({"comm": "agent", "cmdline": "agent --yolo 'clean up the repo'", "parent": alice, "label": "refactor-session"}))["id"].as_u64().unwrap();
+    let agent = sim.ok("sim.actor", json!({"comm": "agent", "cmdline": "agent --yolo 'clean up the repo'", "parent": alice, "label": "refactor-session"}))
+        ["id"]
+        .as_u64()
+        .unwrap();
     let worker = sim.ok("sim.actor", json!({"comm": "node", "cmdline": "node tools/apply-patch.js", "parent": agent}))["id"].as_u64().unwrap();
     let a = sim.ok("actors", json!({}));
     let w = a["actors"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(worker)).unwrap().clone();
@@ -341,8 +345,11 @@ fn tags_gc_and_fsck_through_the_api() {
     let mut sim = Sim::new();
     let tagged = sim.ok("tag", json!({"name": "release-0.3.1"}))["seq"].as_u64().unwrap();
     sim.tick(10_000);
-    sim.ok("fs.write", json!({"path": "/notes/todo.md", "text": "- [ ] 发版
-", "append": true}));
+    sim.ok(
+        "fs.write",
+        json!({"path": "/notes/todo.md", "text": "- [ ] 发版
+", "append": true}),
+    );
     sim.tick(50_000);
     sim.ok("fs.write", json!({"path": "/project/Cargo.toml", "text": "[package]\nname = \"changed\"\n"}));
     assert!(sim.ok("read", json!({"path": "/project/Cargo.toml", "at": "release-0.3.1"}))["text"].as_str().unwrap().contains("acme-ledger"));
