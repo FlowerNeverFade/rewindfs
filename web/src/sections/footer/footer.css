@@ -1,0 +1,109 @@
+/* 第 7 部分“页脚”。类名前缀 ft- */
+
+.ft {
+  padding-block: clamp(44px, 4.6vw, 80px) 28px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-1) 55%, var(--bg-0));
+  color: var(--text-1);
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+
+.ft__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.2fr) minmax(0, 1.35fr) minmax(0, 1.9fr);
+  gap: 36px clamp(28px, 3.4vw, 64px);
+  align-items: start;
+}
+
+.ft__slogan {
+  margin-top: 16px;
+  color: var(--text-0);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.ft__tagline {
+  margin-top: 2px;
+  color: var(--text-2);
+}
+
+.ft__h {
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.ft__col > p {
+  color: var(--text-1);
+}
+.ft__col > p:first-of-type {
+  color: var(--text-0);
+}
+.ft__topic {
+  margin-top: 4px;
+  text-wrap: pretty;
+}
+.ft__nowrap {
+  white-space: nowrap;
+}
+.ft__members {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 12px;
+}
+
+.ft__list {
+  margin: 0;
+}
+.ft__list div + div {
+  margin-top: 10px;
+}
+.ft__list dt {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ft__list dt.mono {
+  font-size: 12.5px;
+}
+.ft__list dd {
+  margin: 0;
+  color: var(--text-1);
+  text-wrap: pretty;
+}
+.ft__list dd code {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ft__base {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 32px;
+  margin-top: clamp(32px, 3.4vw, 56px);
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ft__base time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1180px) {
+  .ft__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .ft__grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+}

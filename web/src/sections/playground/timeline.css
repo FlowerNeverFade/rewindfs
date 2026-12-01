@@ -1,0 +1,385 @@
+/* 时间轴。布局：左侧 gutter（轨道名）+ 右侧 track（canvas + 游标 + 弧线）+ 底部坐标。 */
+
+.pg-tl {
+  --gutter: 132px;
+}
+.pg-tl .panel__head {
+  gap: 16px;
+}
+.pg-tl__body {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 20px;
+  overflow: hidden !important;
+  user-select: none;
+}
+
+.pg-tl__readout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.pg-tl__readout b {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.pg-tl__when {
+  color: var(--cyan);
+  font-weight: 600;
+}
+.pg-tl__when--now {
+  color: var(--primary);
+}
+.pg-tl__preview {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.pg-tl__legend {
+  display: flex;
+  gap: 12px;
+  margin-right: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-tl__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pg-tl__legend i {
+  width: 3px;
+  height: 11px;
+  border-radius: 1.5px 1.5px 0 0;
+  background: var(--c);
+}
+.pg-tl__legend li[data-k='create'] {
+  --c: var(--k-create);
+}
+.pg-tl__legend li[data-k='write'] {
+  --c: var(--k-write);
+}
+.pg-tl__legend li[data-k='delete'] {
+  --c: var(--k-delete);
+}
+.pg-tl__legend li[data-k='delete'] i {
+  border-radius: 0 0 1.5px 1.5px;
+  transform: translateY(3px);
+}
+.pg-tl__legend li[data-k='rename'] {
+  --c: var(--k-rename);
+}
+.pg-tl__legend li[data-k='rename'] i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.pg-tl__legend li[data-k='rewind'] {
+  --c: var(--k-rewind);
+}
+.pg-tl__legend li[data-k='rewind'] i {
+  width: 2px;
+  height: 14px;
+  border-radius: 0;
+}
+
+/* 轨道名 */
+.pg-tl__gutter {
+  position: relative;
+  grid-row: 1;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-0) 45%, var(--bg-1));
+}
+.pg-tl__lane {
+  --c: var(--text-1);
+  position: absolute;
+  left: 10px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  margin-top: -10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--c);
+  white-space: nowrap;
+}
+.pg-tl__lane[data-tone='actor'] {
+  --c: var(--violet);
+}
+.pg-tl__lane[data-tone='threat'] {
+  --c: var(--red);
+}
+.pg-tl__lane-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pg-tl__lane-pid {
+  opacity: 0.55;
+  font-weight: 400;
+}
+.pg-tl__lane--file {
+  --c: var(--text-2);
+  font-weight: 400;
+}
+
+/* 轨道 */
+.pg-tl__track {
+  position: relative;
+  grid-row: 1;
+  min-width: 0;
+  cursor: ew-resize;
+  touch-action: none;
+  overflow: hidden;
+}
+.pg-tl__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* “过去”区段：热力带向下洒一层很淡的青色 */
+.pg-tl__track::before {
+  content: '';
+  position: absolute;
+  inset: 38px 0 0 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--cyan) 9%, transparent), transparent 62%);
+  pointer-events: none;
+}
+.pg-tl__future {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  pointer-events: none;
+}
+.pg-tl__arcs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.pg-tl__arc path {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: tl-arc-draw 0.9s var(--ease-in-out) backwards;
+  filter: drop-shadow(0 0 4px var(--primary-glow));
+}
+.pg-tl__arc polygon {
+  fill: var(--primary);
+  animation: tl-arc-head 0.25s 0.75s backwards;
+}
+@keyframes tl-arc-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+@keyframes tl-arc-head {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 悬停提示 */
+.pg-tl__hover {
+  position: absolute;
+  top: 34px;
+  bottom: 0;
+  pointer-events: none;
+}
+.pg-tl__hover > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -0.5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--text-0) 30%, transparent);
+}
+.pg-tl__tip {
+  position: absolute;
+  bottom: 6px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: 420px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+}
+.pg-tl__tip b {
+  color: var(--text-0);
+}
+.pg-tl__tip span {
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pg-tl__hover[data-side='left'] .pg-tl__tip {
+  left: auto;
+  right: 10px;
+}
+
+/* 游标 */
+.pg-tl__head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  z-index: 3;
+  will-change: transform;
+}
+.pg-tl__head::before {
+  content: '';
+  position: absolute;
+  top: 26px;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--primary);
+  box-shadow: 0 0 10px 1px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+/* 更大的抓取区域 */
+.pg-tl__head::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 20px;
+}
+.pg-tl__head:focus-visible {
+  outline: none;
+}
+.pg-tl__head:focus-visible::before {
+  box-shadow: 0 0 0 2px var(--bg-1), 0 0 0 4px var(--primary);
+}
+.pg-tl__flag {
+  position: absolute;
+  top: 3px;
+  right: -1px;
+  z-index: 1;
+}
+.pg-tl__head[data-side='right'] .pg-tl__flag {
+  right: auto;
+  left: -1px;
+}
+.pg-tl__nowpill,
+.pg-tl__restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 7px 7px 0 7px;
+  background: var(--grad-primary);
+  color: var(--on-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pg-tl__head[data-side='right'] .pg-tl__nowpill,
+.pg-tl__head[data-side='right'] .pg-tl__restore {
+  border-radius: 7px 7px 7px 0;
+}
+.pg-tl__restore {
+  cursor: pointer;
+  box-shadow: 0 0 0 1px var(--primary), 0 0 20px color-mix(in srgb, var(--primary) 40%, transparent);
+  transition: transform 0.15s var(--ease-out);
+}
+.pg-tl__restore:hover {
+  transform: translateY(-1px);
+}
+.pg-tl__track.is-dragging .pg-tl__restore {
+  pointer-events: none;
+}
+/* 实时模式的两步确认：已“上膛” */
+.pg-tl__restore[data-armed='1'] {
+  background: var(--yellow);
+  box-shadow: 0 0 0 1px var(--yellow), 0 0 20px color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+
+/* 现在：游标轻轻“呼吸” */
+.pg-tl__head:not(.is-past)::before {
+  animation: tl-breathe 2.8s var(--ease-in-out) infinite;
+}
+@keyframes tl-breathe {
+  50% {
+    box-shadow: 0 0 16px 3px color-mix(in srgb, var(--primary) 70%, transparent);
+  }
+}
+
+/* 坐标 */
+.pg-tl__axis {
+  position: relative;
+  grid-column: 2;
+  grid-row: 2;
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.pg-tl__axis span {
+  position: absolute;
+  top: 3px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.pg-tl__axis span::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 1px;
+  height: 4px;
+  background: var(--line);
+}
+.pg-tl__axis .pg-tl__axis-now {
+  transform: translateX(-100%);
+  padding-right: 6px;
+  color: var(--primary);
+}
+.pg-tl__axis .pg-tl__axis-now::before {
+  display: none;
+}
+
+@media (max-width: 1500px) {
+  .pg-tl__legend {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .pg-tl {
+    --gutter: 84px;
+  }
+  .pg-tl__preview,
+  .pg-tl .seg {
+    display: none;
+  }
+}

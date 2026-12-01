@@ -1,0 +1,748 @@
+/* 第 6 部分“架构与代码地图”。类名前缀 ar- */
+
+.ar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 432px);
+  gap: clamp(22px, 2.4vw, 44px);
+  align-items: start;
+}
+
+/* ---------------------------------------------------------------- 地图：主列（Linux 机器）+ 侧列（浏览器） */
+.ar-map {
+  --side-w: clamp(150px, 11.4vw, 196px);
+  --side-gap: 34px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-w);
+  column-gap: var(--side-gap);
+  min-width: 0;
+}
+.ar-map > * {
+  grid-column: 1;
+  min-width: 0;
+}
+.ar-map > .ar-how {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  align-self: start;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ar-how svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.ar-row {
+  display: flex;
+}
+
+/* ---------------------------------------------------------------- 模块 */
+.ar-mod {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  transition:
+    border-color 0.18s,
+    color 0.18s,
+    background 0.18s,
+    opacity 0.18s,
+    box-shadow 0.25s;
+}
+.ar-mod:hover {
+  border-color: var(--text-2);
+}
+.ar-mod[data-state='far'] {
+  opacity: 0.78;
+}
+.ar-mod[data-state='near'] {
+  border-color: color-mix(in srgb, var(--text-2) 78%, var(--line));
+  background: color-mix(in srgb, var(--bg-2) 70%, var(--bg-0));
+  color: var(--text-0);
+}
+.ar-mod[data-state='active'] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--bg-0));
+  color: var(--text-0);
+  box-shadow:
+    0 0 0 1px var(--primary),
+    0 0 24px var(--primary-glow);
+}
+/* 已固定的模块：预览别的模块时，角上的橙点还留着 */
+.ar-mod[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.ar-mod__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+/* 中文标题优先在空格与标点处折行（“事务日志 /（WAL）”），实在放不下才在字间断开 */
+.ar-mod__title > span {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.ar-mod__title .mono {
+  font-size: 13px;
+}
+.ar-mod__file {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.ar-mod--row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 9px 14px;
+}
+.ar-mod--wide {
+  grid-column: span 2;
+}
+.ar-minis {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ar-mini {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.ar-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+/* ---------------------------------------------------------------- 带：内核态 / 用户态 */
+.ar-band {
+  position: relative;
+  padding: 36px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-1);
+}
+.ar-band__tag,
+.ar-side__tag {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ar-band__tag {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  right: 16px;
+}
+.ar-band__tag span {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.ar-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+.ar-chain__gap {
+  flex: 1 1 8px;
+}
+.ar-hop {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 用户态：左边是带（两个 crate 上下叠放），右边是浏览器侧列；两列共用三行（subgrid），
+   所以“这个网页”能与 rewind-fuse 的底边对齐、rewind-wasm 能与 rewind-core 的底边对齐 */
+.ar-map > .ar-user {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-w);
+  grid-template-rows: auto auto auto;
+  column-gap: var(--side-gap);
+}
+.ar-band--user {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: grid;
+  grid-template-rows: subgrid;
+}
+.ar-crate {
+  min-width: 0;
+}
+.ar-crate__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ar-crate__head b {
+  color: var(--text-0);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.ar-crate__head code {
+  font-size: 11.5px;
+}
+.ar-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ar-ctx {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block: 6px;
+  padding-left: 28px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ar-ctx code {
+  font-size: 11.5px;
+}
+
+/* 侧列：浏览器 */
+.ar-side {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  display: grid;
+  grid-template-rows: subgrid;
+  min-width: 0;
+}
+.ar-side > * {
+  grid-column: 1;
+}
+.ar-side__cell {
+  min-width: 0;
+  align-self: end;
+}
+.ar-side__cell--web {
+  grid-row: 1;
+}
+.ar-side__cell--wasm {
+  grid-row: 3;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 17px; /* = 带的下内边距 + 描边，让它与 rewind-core 最后一排模块的底边对齐 */
+}
+.ar-side__tag {
+  margin-bottom: 8px;
+}
+.ar-side__box {
+  position: relative;
+}
+.ar-side__box .ar-mod {
+  width: 100%;
+}
+.ar-side__in {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  display: flex;
+  transform: translateY(-50%);
+}
+/* rewind-wasm → 这个网页：一段在两个 crate 之间的那一行里（带箭头），一段在 rewind-wasm 上方 */
+.ar-side__link {
+  grid-row: 2;
+  justify-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--text-2);
+}
+.ar-side__link i,
+.ar-side__stem {
+  flex: 1;
+  width: 1.5px;
+  background: currentColor;
+}
+.ar-side__stem {
+  align-self: center;
+  min-height: 8px;
+  color: var(--text-2);
+}
+.ar-side__stem[data-lit='1'] {
+  color: var(--primary);
+}
+.ar-driver {
+  --c: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.ar-driver i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.ar-driver[data-kind='wasm'] {
+  --c: var(--green);
+}
+.ar-driver[data-kind='mock'] {
+  --c: var(--yellow);
+}
+.ar-driver[data-kind='live'] {
+  --c: var(--primary);
+}
+
+/* ---------------------------------------------------------------- 连线 */
+.ar-arrow {
+  flex: none;
+  color: var(--text-2);
+  transition: color 0.18s;
+}
+.ar-arrow path {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.ar-flow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 5px 0 5px 28px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  transition: color 0.18s;
+}
+.ar-flow code {
+  margin-left: 2px;
+  font-size: 11.5px;
+}
+.ar-flows {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px 20px;
+}
+.ar-flow--up {
+  padding: 5px 28px 5px 0;
+  text-align: right;
+}
+[data-lit='1'] .ar-arrow,
+.ar-side__link[data-lit='1'] {
+  color: var(--primary);
+}
+.ar-flow[data-lit='1'],
+.ar-ctx[data-lit='1'] {
+  color: var(--text-0);
+}
+
+/* ---------------------------------------------------------------- 详情 */
+.ar-detail {
+  position: sticky;
+  top: calc(var(--nav-h) + 16px);
+  min-height: 560px;
+  padding: clamp(18px, 1.5vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-1);
+}
+.ar-detail__where {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 20px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ar-detail__where span:first-child {
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ar-detail__where em {
+  margin-left: auto;
+  color: var(--primary-2);
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+}
+.ar-detail__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: clamp(20px, 1.5vw, 26px);
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+}
+.ar-detail__title .ar-num {
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+  color: var(--primary);
+  opacity: 1;
+}
+.ar-detail__title .mono {
+  font-size: 0.92em;
+}
+.ar-detail__sum {
+  margin-top: 10px;
+  color: var(--text-1);
+  font-size: 15px;
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+.ar-detail__more {
+  display: none;
+}
+.ar-detail h4 {
+  margin: 20px 0 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.ar-detail__duties li {
+  position: relative;
+  padding-left: 16px;
+  color: var(--text-0);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.ar-detail__duties li + li {
+  margin-top: 5px;
+}
+.ar-detail__duties li::before {
+  content: '';
+  position: absolute;
+  top: 0.72em;
+  left: 2px;
+  width: 6px;
+  height: 1.5px;
+  background: var(--text-2);
+}
+.ar-detail__structs {
+  margin: 0;
+}
+.ar-detail__structs div + div {
+  margin-top: 9px;
+}
+.ar-detail__structs dt {
+  color: var(--text-0);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ar-detail__structs dd {
+  margin: 1px 0 0;
+  color: var(--text-1);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.ar-detail__live {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-0);
+}
+.ar-detail__live div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 16px;
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.ar-detail__live dt {
+  color: var(--text-2);
+}
+.ar-detail__live dd {
+  margin: 0;
+  color: var(--text-0);
+}
+.ar-detail__src li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--text-0);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.ar-detail__src .mono {
+  overflow-wrap: anywhere;
+}
+.ar-tag {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.ar-detail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ar-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+.ar-link:hover {
+  border-color: var(--text-2);
+  color: var(--text-0);
+}
+.ar-link .ar-num {
+  width: 16px;
+  height: 16px;
+  font-size: 10px;
+}
+.ar-link .mono {
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- 同一份内核，三个去处 */
+.ar-hosts {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 20px clamp(28px, 4vw, 72px);
+  align-items: start;
+  margin-top: clamp(40px, 4.6vw, 84px);
+  padding-top: clamp(28px, 3vw, 48px);
+  border-top: 1px solid var(--line);
+}
+.ar-hosts__text p {
+  margin-top: 12px;
+  max-width: 34em;
+  color: var(--text-1);
+  font-size: var(--fs-body);
+  line-height: 1.85;
+}
+.ar-hosts__table {
+  min-width: 0;
+  overflow-x: auto;
+}
+.ar-hosts table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ar-hosts th,
+.ar-hosts td {
+  padding: 11px 16px 11px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.ar-hosts thead th {
+  padding-top: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ar-hosts tbody th {
+  color: var(--text-0);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ar-hosts tbody th .mono {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ar-hosts td {
+  color: var(--text-1);
+}
+
+/* ---------------------------------------------------------------- 窄屏 */
+@media (max-width: 1180px) {
+  .ar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* 详情贴在视口底部：图往上滚，详情一直看得见。默认只有标题和一句话，点开才是全部 */
+  .ar-detail {
+    position: sticky;
+    top: auto;
+    bottom: 10px;
+    z-index: 5;
+    min-height: 0;
+    max-height: 64vh;
+    padding: 14px 16px;
+    overflow: auto;
+    background: var(--bg-2);
+    box-shadow: 0 -14px 32px 4px color-mix(in srgb, var(--bg-0) 86%, transparent);
+  }
+  .ar-detail__title {
+    font-size: 18px;
+  }
+  .ar-detail__sum {
+    margin-top: 6px;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .ar-detail__more {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 8px;
+    padding: 4px 0;
+    color: var(--primary-2);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .ar-detail:not([data-open='1']) > :is(h4, ul, dl, .ar-detail__links) {
+    display: none;
+  }
+  .ar-detail:not([data-open='1']) .ar-detail__sum {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .ar-hosts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .ar-map {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ar-map > .ar-how {
+    display: none;
+  }
+  .ar-map > .ar-user {
+    grid-column: 1;
+    display: block;
+  }
+  .ar-band--user {
+    display: block;
+  }
+  .ar-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ar-flows {
+    flex-wrap: wrap;
+  }
+  .ar-flow--up {
+    margin-left: auto;
+    padding-right: 12px;
+  }
+  .ar-flow {
+    padding-left: 12px;
+  }
+  .ar-ctx {
+    margin-block: 10px;
+    padding-left: 12px;
+  }
+  /* 侧列改成带下方的一行：rewind-wasm → 这个网页 */
+  .ar-side {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: flex-end;
+    gap: 34px;
+    margin-top: 14px;
+  }
+  .ar-side__cell {
+    flex: 1 1 0;
+    margin-bottom: 0;
+  }
+  .ar-side__link {
+    display: none;
+  }
+  .ar-side__cell--web .ar-side__in {
+    display: flex;
+  }
+  .ar-side__cell--wasm .ar-side__in {
+    display: none;
+  }
+  .ar-hosts table {
+    min-width: 620px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ar-mod,
+  .ar-arrow,
+  .ar-flow {
+    transition: none;
+  }
+}

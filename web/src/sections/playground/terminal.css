@@ -1,0 +1,160 @@
+.pg-term__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+  background: var(--bg-0);
+}
+.pg-term__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 8px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  cursor: text;
+  overscroll-behavior: contain;
+}
+.pg-term__line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-0);
+  min-height: 1.55em;
+}
+.pg-term__line--cmd {
+  margin-top: 2px;
+}
+.pg-term__opts {
+  margin-top: 2px;
+}
+
+.pg-term__input {
+  display: flex;
+  align-items: baseline;
+  margin-top: 2px;
+  cursor: text;
+}
+.pg-term__prompt {
+  flex: none;
+  white-space: pre;
+}
+.pg-term__input input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  color: var(--text-0);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  caret-color: var(--primary);
+}
+.pg-term__input input[data-typing='1'] {
+  caret-color: var(--primary-2);
+}
+.pg-term__input[data-busy='1'] .pg-term__prompt {
+  opacity: 0.5;
+}
+
+/* 输出里的颜色类（core/shell.ts 的 Span.c） */
+.t-err {
+  color: var(--red);
+}
+.t-ok,
+.t-add {
+  color: var(--green);
+}
+.t-warn,
+.t-mod {
+  color: var(--yellow);
+}
+.t-del {
+  color: var(--red);
+}
+.t-past {
+  color: var(--cyan);
+}
+.t-actor {
+  color: var(--violet);
+}
+.t-rw {
+  color: var(--primary);
+  font-weight: 600;
+}
+.t-dim {
+  color: var(--text-2);
+}
+.t-b {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.t-path {
+  color: var(--text-1);
+}
+
+.pg-term.is-past .pg-term__body {
+  background: color-mix(in srgb, var(--cyan) 4%, var(--bg-0));
+}
+
+.pg-term__hint {
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-term__hint kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--text-1);
+}
+
+.pg-term__suggest {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-1);
+  font-size: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pg-term__suggest::-webkit-scrollbar {
+  display: none;
+}
+.pg-term__suggest > .faint {
+  flex: none;
+  white-space: nowrap;
+}
+.pg-term__chip {
+  flex: none;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+.pg-term__chip:hover:not(:disabled) {
+  color: var(--text-0);
+  border-color: var(--text-2);
+}
+.pg-term__chip:disabled {
+  opacity: 0.5;
+}
+
+@media (max-width: 1500px) {
+  .pg-term__hint {
+    display: none;
+  }
+}

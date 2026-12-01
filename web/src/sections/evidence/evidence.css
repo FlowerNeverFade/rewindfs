@@ -1,0 +1,1843 @@
+/* 第 5 部分“实测证据”。类名前缀 ev-。
+ * 版式：不套卡片，图表直接落在页面底色上，分区之间只用发丝线隔开；正确性账本与 Guardian 各占一整行，其余 7 : 5 成对。
+ * 颜色：主角 RewindFS = 品牌橙；对照组 = 两档中性灰（由文字色令牌在 OKLab 里混出，不引入新色相）；
+ *       红 / 绿 / 黄只表达状态，且总配着形状、图标或文字。 */
+
+#evidence {
+  /* 对照组的两档灰：亮度落在暗色图表的亮度带内，对底色的对比度 ≥ 3:1，彼此 ΔE ≥ 15（validate_palette.js） */
+  --ev-ctx-1: color-mix(in oklab, var(--text-1) 45%, var(--text-2)); /* ≈ #8693b3 */
+  --ev-ctx-2: color-mix(in oklab, var(--text-2) 75%, var(--line)); /* ≈ #5a6688 */
+  --ev-surface: var(--bg-0);
+  --ev-gl: var(--line-soft);
+  --ev-gap: clamp(28px, 3.4vw, 68px);
+}
+
+/* ---------------------------------------------------------------- 占位横幅与测试环境 */
+.ev-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px 18px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-radius: var(--r);
+  border: 1px dashed color-mix(in srgb, var(--yellow) 60%, transparent);
+  background: color-mix(in srgb, var(--yellow) 6%, transparent);
+}
+.ev-banner p {
+  flex: 1 1 28em;
+  color: var(--text-0);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.ev-banner + .ev-banner {
+  margin-top: 12px;
+}
+
+.ev-env {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 0;
+  margin: 22px 0 0;
+  font-size: var(--fs-sm);
+}
+.ev-env > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-right: 18px;
+  margin-right: 18px;
+  border-right: 1px solid var(--line);
+  white-space: nowrap;
+}
+.ev-env > div:last-child {
+  border-right: 0;
+  margin-right: 0;
+}
+.ev-env__title {
+  align-items: center !important;
+  color: var(--text-1);
+  font-weight: 600;
+}
+.ev-env__title svg {
+  color: var(--text-2);
+}
+.ev-env dt {
+  color: var(--text-2);
+}
+.ev-env dd {
+  margin: 0;
+  color: var(--text-0);
+  font-weight: 500;
+}
+.ev-env__notes {
+  margin-top: 8px;
+  max-width: 70em;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
+/* ---------------------------------------------------------------- 分区网格 */
+.ev-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--ev-gap);
+  margin-top: clamp(28px, 3vw, 48px);
+}
+.ev-region {
+  grid-column: span 12;
+  min-width: 0;
+  padding-block: clamp(26px, 2.6vw, 44px);
+  border-top: 1px solid var(--line);
+}
+.ev-region:last-child {
+  padding-bottom: 0;
+}
+@media (min-width: 1180px) {
+  .ev-region--7 {
+    grid-column: span 7;
+  }
+  .ev-region--5 {
+    grid-column: span 5;
+  }
+}
+.ev-region__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 28px;
+}
+.ev-region__text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ev-region__title {
+  font-size: clamp(18px, 1.3vw, 23px);
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+.ev-region--lead .ev-region__title {
+  font-size: clamp(22px, 1.75vw, 31px);
+  font-weight: 800;
+  line-height: 1.4;
+}
+.ev-region__sub {
+  margin-top: 8px;
+  max-width: 58em;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.ev-region__head > .seg {
+  flex: none;
+}
+.ev-region__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px 22px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+.ev-segl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ev-region__body {
+  margin-top: 20px;
+}
+.ev-region__note {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
+/* 结论句里的数字位 */
+.ev-slot {
+  display: inline-block;
+  margin: 0 0.15em;
+  padding: 0.1em 0.5em;
+  border-radius: 6px;
+  border: 1px dashed var(--yellow);
+  background: var(--yellow-soft);
+  color: var(--yellow);
+  font-family: var(--font-mono);
+  font-size: 0.62em;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+  white-space: nowrap;
+  vertical-align: 0.18em;
+}
+.ev-slot--note {
+  margin: 0 0.6em 0 0;
+  font-size: 11px;
+  vertical-align: 0;
+}
+.ev-fig {
+  white-space: nowrap;
+  font-weight: 800;
+  color: var(--text-0);
+}
+/* 结论句的分句：inline-block 让换行优先落在分句之间；分句比容器还宽时仍会在内部正常折行 */
+.ev-clause {
+  display: inline-block;
+}
+
+.ev-missing {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  padding: 34px 18px;
+  border-radius: var(--r);
+  border: 1px dashed var(--line);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.ev-missing svg {
+  color: var(--text-2);
+}
+/* 等待数据：这一组的评测还没有定稿。只有标题、标记和一句“这里将来放什么”，不放任何数字 */
+.ev-region--wait .ev-region__title {
+  color: var(--text-1);
+}
+.ev-wait {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 18px 20px 20px;
+  border-radius: var(--r);
+  border: 1px dashed color-mix(in srgb, var(--yellow) 45%, transparent);
+  background: color-mix(in srgb, var(--yellow) 4%, transparent);
+}
+.ev-wait p {
+  max-width: 54em;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.ev-inline-missing {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+/* ---------------------------------------------------------------- 图例与色键 */
+.ev-sw {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--c);
+}
+.ev-sw[data-shape='line'] {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+}
+.ev-sw[data-shape='dot'] {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.ev-sw[data-shape='ring'] {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2.5px solid var(--c);
+  background: transparent;
+}
+.ev-sw[data-shape='diamond'] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+.ev-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  font-size: var(--fs-xs);
+  color: var(--text-1);
+}
+.ev-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.ev-legend__note {
+  color: var(--text-2);
+}
+
+/* ---------------------------------------------------------------- 提示 */
+.ev-host {
+  position: relative;
+}
+.ev-tip {
+  position: absolute;
+  z-index: 6;
+  left: 0;
+  top: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text-0);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ev-tip__head {
+  margin-bottom: 4px;
+  color: var(--text-1);
+  font-size: 12px;
+}
+.ev-tip__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ev-tip__row b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ev-tip__row span {
+  color: var(--text-1);
+}
+.ev-tip__row[data-dim='1'] b {
+  font-weight: 500;
+  color: var(--text-1);
+}
+.ev-tip__row[data-dim='1'] span {
+  color: var(--text-2);
+}
+.ev-tip__foot {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--text-1);
+}
+
+/* 标记的键盘焦点：整张图一个 Tab 位，方向键在标记间移动 */
+.ev-host [data-mark] {
+  outline: none;
+}
+/* 焦点环用文字色而不是品牌橙：橙色的条上再套橙色的环看不出来 */
+.ev-host [data-mark]:focus-visible {
+  outline: 2px solid var(--text-0);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/* ---------------------------------------------------------------- 横条（多处共用） */
+.ev-hbar {
+  --f: 0;
+  display: block;
+  flex: 0 0 calc(var(--f) * 100%);
+  min-width: 2px;
+  height: 14px;
+  border-radius: 0 4px 4px 0;
+  background: var(--c);
+  transition: filter 0.15s;
+}
+.ev-hbar__val {
+  flex: none;
+  margin-left: 9px;
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-hbar__val b {
+  color: var(--text-0);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ev-hbar__val span {
+  margin-left: 7px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ev-hbar__val:not([data-focus='1']) b {
+  font-weight: 500;
+}
+.ev-hbar__val[data-focus='1'] b {
+  font-weight: 700;
+}
+[data-mark]:hover .ev-hbar,
+[data-mark]:focus-visible .ev-hbar {
+  filter: brightness(1.18);
+}
+
+/* ---------------------------------------------------------------- 开销分解：每项操作一行，对数轴上的两段 */
+.ev-oh {
+  --oh-cols: minmax(150px, 0.9fr) minmax(0, 3.6fr) minmax(150px, 0.8fr);
+}
+.ev-oh__switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 18px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.ev-oh__switch b {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-oh__head,
+.ev-oh__axis,
+.ev-oh__row {
+  display: grid;
+  grid-template-columns: var(--oh-cols);
+  column-gap: clamp(16px, 2vw, 36px);
+}
+.ev-oh__head {
+  align-items: end;
+  padding-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ev-oh__axis {
+  height: 18px;
+}
+.ev-oh__axis .ev-oh__plot {
+  grid-column: 2;
+}
+.ev-oh__plot {
+  position: relative;
+  display: block;
+  height: 100%;
+  /* 右边留给条端的数字（“106×”） */
+  margin-right: 92px;
+}
+.ev-oh__axis em {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-oh__axis em:first-child {
+  transform: none;
+  color: var(--text-1);
+}
+.ev-oh__grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ev-gl);
+}
+.ev-oh__grid i[data-ref='1'] {
+  background: color-mix(in srgb, var(--text-2) 70%, transparent);
+}
+.ev-oh__row {
+  align-items: stretch;
+  min-height: 46px;
+  border-top: 1px solid var(--ev-gl);
+  cursor: default;
+}
+.ev-oh__row:hover {
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+}
+.ev-oh__name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding-block: 6px;
+  line-height: 1.35;
+}
+.ev-oh__name b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ev-oh__name small {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.ev-oh__seg {
+  position: absolute;
+  top: 50%;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 1.5px;
+}
+.ev-oh__seg[data-k='fuse'] {
+  background: var(--violet);
+}
+.ev-oh__seg[data-k='own'] {
+  background: var(--primary);
+}
+.ev-oh__dot {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin: 0 0 0 -5.5px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ev-surface);
+}
+.ev-oh__dot[data-k='fuse'] {
+  background: var(--violet);
+}
+.ev-oh__dot[data-k='own'] {
+  background: var(--primary);
+}
+/* 透传那个点上方的小字：FUSE 机制本身让它慢了多少倍 */
+.ev-oh__fuse {
+  position: absolute;
+  top: 50%;
+  margin-top: -15px;
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-style: normal;
+  line-height: 1;
+  white-space: nowrap;
+  text-shadow:
+    -2px 0 var(--ev-surface),
+    2px 0 var(--ev-surface);
+}
+/* 行尾的大字：RewindFS 一共慢了多少倍 */
+.ev-oh__val {
+  position: absolute;
+  top: 50%;
+  margin: -2px 0 0 13px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-oh__val b {
+  color: var(--text-0);
+  font-size: 14px;
+  font-weight: 700;
+}
+.ev-oh__val small {
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.ev-oh__na {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 46px;
+}
+.ev-oh__share {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.ev-oh__share b {
+  min-width: 3em;
+  color: var(--text-0);
+  font-weight: 600;
+}
+/* 占比条：紫 = FUSE 机制，橙 = RewindFS 自己；两段之间留 2px 的底色缝 */
+.ev-oh__bar {
+  display: flex;
+  gap: 2px;
+  flex: 1 1 0;
+  max-width: 120px;
+  height: 8px;
+}
+.ev-oh__bar i {
+  display: block;
+  min-width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--c);
+}
+[data-mark]:hover .ev-oh__dot,
+[data-mark]:focus-visible .ev-oh__dot {
+  filter: brightness(1.15);
+}
+
+/* ---------------------------------------------------------------- 线程数 × 调度提示：每个量一张小折线图 */
+.ev-th {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 16px clamp(24px, 2.6vw, 44px);
+}
+.ev-th__pane {
+  min-width: 0;
+}
+.ev-th__name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.ev-th__name span {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* ---------------------------------------------------------------- ⑤ 相对基线的横条 */
+.ev-ratio {
+  --sys-w: 68px;
+  --val-w: 104px;
+}
+.ev-ratio__axis,
+.ev-ratio__grid,
+.ev-ratio__row {
+  display: grid;
+  grid-template-columns: var(--sys-w) minmax(0, 1fr) var(--val-w);
+}
+.ev-ratio__plot {
+  grid-column: 2;
+  position: relative;
+}
+.ev-ratio__axis {
+  height: 20px;
+}
+.ev-ratio__tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-ratio__tick[data-ref='1'] {
+  color: var(--text-1);
+}
+.ev-ratio__rows {
+  position: relative;
+  padding-bottom: 4px;
+}
+.ev-ratio__grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ev-ratio__grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ev-gl);
+}
+.ev-ratio__grid i[data-zero='1'] {
+  background: var(--line);
+}
+.ev-ratio__grid i[data-ref='1'] {
+  background: color-mix(in srgb, var(--text-2) 55%, transparent);
+}
+.ev-ratio__group {
+  position: relative;
+  padding-top: 14px;
+}
+.ev-ratio__name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.ev-ratio__name b {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ev-ratio__name span {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.ev-ratio__row {
+  align-items: center;
+  height: 24px;
+  cursor: default;
+}
+.ev-ratio__sys {
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ev-ratio__sys[data-focus='1'] {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-ratio__track {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+/* ---------------------------------------------------------------- 分块方式对比：每份语料一格，格里每种方式一条 */
+.ev-mb {
+  --method-w: 84px;
+  --val-w: 58px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 26px clamp(24px, 2.6vw, 44px);
+  align-items: start;
+}
+.ev-mb__col {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+}
+.ev-mb__kind {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ev-mb__kind span {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ev-mb__name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-bottom: 6px;
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+.ev-mb__name b {
+  font-weight: 700;
+}
+.ev-mb__name span {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ev-mb__rows {
+  position: relative;
+}
+.ev-mb__grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--method-w);
+  right: var(--val-w);
+  pointer-events: none;
+}
+.ev-mb__grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ev-gl);
+}
+.ev-mb__grid i[data-zero='1'] {
+  background: var(--line);
+}
+.ev-mb__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--method-w) minmax(0, 1fr);
+  align-items: center;
+  height: 22px;
+  cursor: default;
+}
+.ev-mb__method {
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ev-mb__method[data-focus='1'] {
+  color: var(--text-0);
+  font-weight: 600;
+}
+/* 轨道里右边留出数值的位置：条长按“轨道宽 − 数值宽”算，所有格的刻度才对得齐 */
+.ev-mb__track {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: var(--val-w);
+}
+.ev-mb__track .ev-hbar {
+  height: 12px;
+}
+.ev-mb__track .ev-hbar__val {
+  width: 0;
+  margin-left: 7px;
+}
+.ev-mb__na {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.ev-mb__axis {
+  position: relative;
+  height: 18px;
+  margin: 4px var(--val-w) 0 var(--method-w);
+}
+.ev-mb__axis em {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-mb__axis em:first-child {
+  transform: none;
+}
+
+/* ---------------------------------------------------------------- 逐版本增长：每份语料一张小折线图 */
+.ev-growth {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 22px clamp(24px, 2.6vw, 44px);
+}
+.ev-growth__pane {
+  min-width: 0;
+}
+.ev-growth__name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.ev-growth__name span {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* ---------------------------------------------------------------- ③ 折线图 */
+.ev-line {
+  width: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.ev-line:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.ev-line svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.ev-gl {
+  stroke: var(--ev-gl);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.ev-gl--v {
+  stroke: color-mix(in srgb, var(--line) 30%, transparent);
+}
+.ev-axis {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.ev-tick {
+  fill: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ev-axislabel {
+  fill: var(--text-2);
+  font-size: 12px;
+}
+.ev-cross {
+  stroke: var(--text-2);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.ev-line__path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.ev-line__dot {
+  fill: currentColor;
+  stroke: var(--ev-surface);
+  stroke-width: 2;
+}
+.ev-leader {
+  stroke: var(--text-2);
+  stroke-width: 1;
+}
+.ev-endlabel {
+  fill: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ev-endvalue {
+  fill: var(--text-0);
+  font-size: 13px;
+  font-weight: 700;
+}
+/* 标在某个点上的数值：用底色描一圈，压在网格线和别的线上也读得清 */
+.ev-marklabel {
+  fill: var(--text-0);
+  font-size: 12px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--ev-surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------- Guardian：各种写法一行 + 正常负载一张表 */
+.ev-gd {
+  display: grid;
+  gap: 34px clamp(32px, 3.4vw, 64px);
+}
+@media (min-width: 1640px) {
+  .ev-gd {
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+.ev-gd__forms,
+.ev-gd__benign {
+  min-width: 0;
+}
+.ev-gf {
+  --gf-cols: minmax(150px, 1.2fr) 52px minmax(120px, 1.7fr) 62px minmax(96px, 0.9fr) 104px;
+}
+.ev-gf__head,
+.ev-gf__axis,
+.ev-gf__row {
+  display: grid;
+  grid-template-columns: var(--gf-cols);
+  column-gap: clamp(12px, 1.2vw, 20px);
+}
+.ev-gf__head {
+  align-items: end;
+  padding-bottom: 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ev-gf__head b {
+  display: block;
+  color: var(--text-1);
+  font-weight: 500;
+}
+.ev-gf__head .ev-gf__c2,
+.ev-gf__head .ev-gf__c4 {
+  text-align: right;
+}
+.ev-gf__key {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  font-size: 11.5px;
+}
+.ev-gf__key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ev-gf__key .ev-sw {
+  width: 9px;
+  height: 9px;
+}
+.ev-gf__keyrange,
+.ev-gf__keyref {
+  display: inline-block;
+}
+.ev-gf__keyrange {
+  width: 14px;
+  height: 2px;
+  background: var(--text-0);
+}
+.ev-gf__keyref {
+  width: 0;
+  height: 11px;
+  border-left: 1px dashed var(--text-1);
+}
+.ev-gf__plot {
+  position: relative;
+  display: block;
+  height: 100%;
+  /* 右边留给条端的数字（“12 10–20”） */
+  margin-right: 74px;
+}
+.ev-gf__axis {
+  height: 18px;
+}
+.ev-gf__axis .ev-gf__c3 {
+  grid-column: 3;
+}
+.ev-gf__axis em {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ev-gf__axis em:first-child {
+  transform: none;
+}
+.ev-gf__grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ev-gl);
+}
+.ev-gf__grid i[data-zero='1'] {
+  background: var(--line);
+}
+.ev-gf__grid .ev-gf__ref {
+  width: 0;
+  border-left: 1px dashed color-mix(in srgb, var(--text-1) 70%, transparent);
+  background: none;
+}
+.ev-gf__row {
+  align-items: stretch;
+  min-height: 34px;
+  border-top: 1px solid var(--ev-gl);
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: default;
+}
+.ev-gf__row:hover {
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+}
+.ev-gf__row > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ev-gf__c1 b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ev-gf__row .ev-gf__c2,
+.ev-gf__row .ev-gf__c4 {
+  justify-content: flex-end;
+  gap: 5px;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.ev-gf__row .ev-gf__c2 svg {
+  color: var(--yellow);
+}
+.ev-gf__row[data-state='never'] .ev-gf__c2,
+.ev-gf__row[data-state='sometimes'] .ev-gf__c2 {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-gf__row .ev-gf__c3 {
+  display: block;
+}
+.ev-gf__row .ev-gf__c5 {
+  color: var(--text-1);
+}
+.ev-gf__c5[data-none='1'] {
+  color: var(--text-0);
+  font-weight: 600;
+}
+/* 条：被改写的文件数（中位数）。没拦住的写法画成空心——这些文件不是“拦住之前”改写的 */
+.ev-gf__bar {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 12px;
+  min-width: 2px;
+  margin-top: -6px;
+  border-radius: 0 4px 4px 0;
+  background: var(--red);
+}
+.ev-gf__bar[data-hollow='1'] {
+  border: 1.5px dashed var(--red);
+  border-left: 0;
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+/* 细线：几次试验里最少到最多。画在条的上面，用文字色，与条的红色区分开 */
+.ev-gf__range {
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--text-0);
+  box-shadow: 0 0 0 1px var(--ev-surface);
+}
+.ev-gf__range::before,
+.ev-gf__range::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 8px;
+  background: var(--text-0);
+}
+.ev-gf__range::before {
+  left: 0;
+}
+.ev-gf__range::after {
+  right: 0;
+}
+.ev-gf__val {
+  position: absolute;
+  top: 50%;
+  margin-left: 8px;
+  transform: translateY(-50%);
+  line-height: 1;
+  white-space: nowrap;
+}
+/* 数字可能正好落在“至少几个文件才触发”的虚线上：用底色描一圈，虚线不会从数字中间穿过 */
+.ev-gf__val b {
+  color: var(--text-0);
+  font-weight: 700;
+  text-shadow:
+    -3px 0 var(--ev-surface),
+    3px 0 var(--ev-surface),
+    0 -2px var(--ev-surface),
+    0 2px var(--ev-surface);
+}
+.ev-gf__val span {
+  margin-left: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.ev-gf__na {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 34px;
+}
+.ev-gf__lost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ev-gf__lost[data-s='ok'] svg {
+  color: var(--green);
+}
+.ev-gf__lost[data-s='warn'] svg {
+  color: var(--yellow);
+}
+.ev-gf__lost b {
+  font-weight: 700;
+}
+.ev-gf__lost small {
+  color: var(--text-2);
+  font-size: 12px;
+}
+[data-mark]:hover .ev-gf__bar,
+[data-mark]:focus-visible .ev-gf__bar {
+  filter: brightness(1.15);
+}
+
+.ev-subhead {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.ev-subhead > span {
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 400;
+}
+.ev-subhead .ev-slot {
+  font-size: 11px;
+  vertical-align: 0.05em;
+}
+.ev-subhead .ev-fig {
+  font-weight: 700;
+}
+.ev-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ev-status[data-s='ok'] {
+  color: var(--text-1);
+}
+.ev-status[data-s='ok'] svg {
+  color: var(--green);
+}
+.ev-status[data-s='warn'] {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-status[data-s='warn'] svg {
+  flex: none;
+  color: var(--yellow);
+}
+.ev-status small {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: normal;
+}
+
+/* ---------------------------------------------------------------- 正确性账本 */
+.ev-ck {
+  --ck-cols: minmax(220px, 1.35fr) 150px minmax(0, 2.2fr) 132px;
+}
+.ev-ck__head,
+.ev-ck__row {
+  display: grid;
+  grid-template-columns: var(--ck-cols);
+  column-gap: clamp(20px, 2.6vw, 48px);
+}
+.ev-ck__head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ev-ck__head span:nth-child(2),
+.ev-ck__head span:nth-child(4) {
+  text-align: right;
+}
+.ev-ck__row {
+  align-items: start;
+  padding-block: 16px;
+  border-top: 1px solid var(--ev-gl);
+  cursor: default;
+}
+.ev-ck__head + .ev-ck__row {
+  border-top: 0;
+}
+.ev-ck__row:hover {
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+}
+.ev-ck__name b {
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.ev-ck__name p {
+  margin-top: 5px;
+  max-width: 44em;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.ev-ck__scale,
+.ev-ck__verdict {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  text-align: right;
+}
+.ev-ck__scale b,
+.ev-ck__verdict b {
+  color: var(--text-0);
+  font-size: clamp(22px, 1.55vw, 28px);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+.ev-ck__scale span,
+.ev-ck__verdict span {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ev-ck__verdict {
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-content: end;
+  column-gap: 8px;
+}
+.ev-ck__verdict span {
+  grid-column: 1 / -1;
+}
+.ev-ck__verdict[data-s='ok'] svg {
+  color: var(--green);
+}
+.ev-ck__verdict[data-s='warn'] svg {
+  color: var(--yellow);
+}
+.ev-ck__counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 5px 26px;
+  margin: 3px 0 0;
+}
+.ev-ck__counts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--ev-gl);
+}
+.ev-ck__counts dt {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ev-ck__counts dd {
+  margin: 0;
+  color: var(--text-0);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- 资源开销：规模横着排的表 */
+/* 标题已经说清了这张表是什么：表题只留给读屏器 */
+.ev-res caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.ev-res thead th:first-child {
+  color: var(--text-1);
+}
+.ev-table.ev-res tbody th {
+  font-weight: 400;
+  color: var(--text-1);
+  white-space: normal;
+}
+.ev-res .ev-res__group th {
+  padding: 16px 0 5px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ev-res tbody:first-of-type .ev-res__group th {
+  padding-top: 10px;
+}
+.ev-res .ev-res__group + tr > * {
+  border-top: 0;
+}
+.ev-table.ev-res tr[data-strong='1'] th {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-res tr[data-strong='1'] td {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.ev-table.ev-res tr[data-sub='1'] th {
+  padding-left: 16px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ev-res tr[data-sub='1'] td {
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+.ev-res tr[data-sub='1'] > * {
+  border-top: 0;
+  padding-top: 0;
+}
+.ev-res .ev-res__group:hover > * {
+  background: none;
+}
+
+/* ---------------------------------------------------------------- 表格视图 */
+.ev-tablewrap {
+  overflow-x: auto;
+}
+.ev-tablewrap + .ev-tablewrap {
+  margin-top: 26px;
+}
+.ev-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ev-table caption {
+  padding-bottom: 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  caption-side: top;
+}
+.ev-table th,
+.ev-table td {
+  padding: 9px 18px 9px 0;
+  border-top: 1px solid var(--ev-gl);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ev-table th:last-child,
+.ev-table td:last-child {
+  padding-right: 0;
+}
+.ev-table thead th {
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.ev-table tbody tr:first-child th,
+.ev-table tbody tr:first-child td {
+  border-top: 0;
+}
+.ev-table tbody th {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.ev-table tbody th small {
+  margin-left: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ev-table [data-num='1'] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ev-table tbody tr:hover > * {
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+}
+.ev-table thead th small {
+  display: block;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.ev-benign:not([data-detailed]) caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.ev-benign tbody th {
+  font-weight: 500;
+}
+.ev-benign td {
+  color: var(--text-1);
+}
+.ev-benign__id {
+  margin-left: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* 表格视图里的详细版：每种负载具体做了什么写在名字下面，允许折行 */
+.ev-benign[data-detailed] tbody th {
+  white-space: normal;
+  min-width: 22em;
+}
+.ev-benign[data-detailed] tbody th small {
+  display: block;
+  margin: 3px 0 0;
+  max-width: 46em;
+  line-height: 1.55;
+}
+.ev-benign[data-detailed] .ev-status {
+  align-items: flex-start;
+}
+.ev-benign[data-detailed] .ev-status svg {
+  margin-top: 3px;
+}
+
+/* ---------------------------------------------------------------- 窄屏 */
+@media (max-width: 720px) {
+  /* 图例的补充说明可以折行 */
+  .ev-legend li {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .ev-env > div {
+    border-right: 0;
+    margin-right: 0;
+  }
+  /* 标题独占一行，视图切换落到标题下面 */
+  .ev-region__head {
+    flex-wrap: wrap;
+  }
+  .ev-region__text {
+    flex-basis: 100%;
+  }
+  .ev-table th,
+  .ev-table td {
+    padding-right: 10px;
+  }
+  /* 误报表只有四列：允许折行就能放进一屏；其余表格列多，保持不折行、横向滚动 */
+  .ev-benign thead th,
+  .ev-benign tbody th,
+  .ev-benign .ev-status {
+    white-space: normal;
+  }
+  .ev-benign thead th {
+    vertical-align: bottom;
+    line-height: 1.35;
+  }
+  .ev-table tbody th small {
+    display: block;
+    margin-left: 0;
+  }
+  .ev-ratio {
+    --sys-w: 62px;
+    --val-w: 96px;
+  }
+  .ev-hbar__val span {
+    display: none;
+  }
+}
+
+/* 账本：放不下四栏时，名称独占一行，规模与结论并排，核对项在最下面 */
+@media (max-width: 1100px) {
+  .ev-ck__head {
+    display: none;
+  }
+  .ev-ck__row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 12px;
+  }
+  .ev-ck__head + .ev-ck__row {
+    border-top: 1px solid var(--line);
+  }
+  .ev-ck__name,
+  .ev-ck__counts {
+    grid-column: 1 / -1;
+  }
+  .ev-ck__scale {
+    justify-items: start;
+    text-align: left;
+    order: 1;
+  }
+  .ev-ck__verdict {
+    order: 2;
+  }
+  .ev-ck__counts {
+    order: 3;
+  }
+}
+
+/* Guardian 的写法表：放不下六栏时，每种写法变成一张小卡片，各项前面写上栏名 */
+@media (max-width: 860px) {
+  .ev-gf__head,
+  .ev-gf__axis {
+    display: none;
+  }
+  .ev-gf__row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 18px;
+    padding: 12px 0 14px;
+  }
+  .ev-gf__row > span {
+    justify-content: flex-start !important;
+    gap: 8px;
+    min-height: 24px;
+  }
+  .ev-gf__row > span::before {
+    content: attr(data-col);
+    flex: none;
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .ev-gf__row .ev-gf__c1,
+  .ev-gf__row .ev-gf__c3 {
+    grid-column: 1 / -1;
+  }
+  .ev-gf__row .ev-gf__c1::before {
+    content: none;
+  }
+  .ev-gf__row .ev-gf__c3 {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    height: 26px;
+  }
+  .ev-gf__grid {
+    display: none;
+  }
+}
+
+/* 误报的那种负载到底做了什么、Guardian 怎么说的 */
+.ev-gd__why {
+  margin-top: 14px;
+  max-width: 58em;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.ev-gd__why b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+/* 开销分解：放不下三栏时，名称独占一行，占比落到图的下面 */
+@media (max-width: 900px) {
+  .ev-oh__head,
+  .ev-oh__axis {
+    display: none;
+  }
+  .ev-oh__row {
+    display: block;
+    padding: 10px 0 12px;
+  }
+  .ev-oh__row .ev-oh__plot {
+    height: 40px;
+    margin: 0 84px 0 8px;
+  }
+  .ev-oh__share::before {
+    content: '多花的时间里 FUSE 机制占';
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  .ev-oh__grid i:not([data-ref]) {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------- 发现 → 修复 → 复测：一排紧凑的小卡片 */
+.ev-fx {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+}
+.ev-fx__item {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px 15px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-1) 55%, transparent);
+}
+.ev-fx__head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ev-fx__head b {
+  font-weight: 600;
+  color: var(--text-0);
+}
+.ev-fx__tag {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--text-1);
+  font-size: 11.5px;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.ev-fx__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.ev-fx__pair > svg {
+  margin-top: 26px;
+  color: var(--text-2);
+}
+.ev-fx__side {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ev-fx__ver {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.ev-fx__ver em {
+  color: var(--text-1);
+  font-style: normal;
+  font-weight: 600;
+}
+.ev-fx__num {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  color: var(--text-1);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.ev-fx__num b {
+  color: var(--text-0);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+.ev-fx__side[data-k='before'] .ev-fx__num b {
+  color: var(--text-1);
+}
+.ev-fx__num svg {
+  align-self: center;
+  color: var(--green);
+}
+.ev-fx__side small,
+.ev-fx__item > small {
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.ev-fx__fixed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ev-fx__metrics {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ev-fx__metrics li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--ev-gl);
+  color: var(--text-1);
+}
+.ev-fx__metrics li > span:last-child {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.ev-fx__metrics svg {
+  align-self: center;
+  color: var(--text-2);
+}
+.ev-fx__metrics b {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.ev-fx__metrics em {
+  margin-left: 4px;
+  color: var(--text-2);
+  font-style: normal;
+}
+.ev-fx__table td {
+  white-space: normal;
+  min-width: 11em;
+}
+
+/* ---------------------------------------------------------------- 写入流水线各阶段：一张小表 */
+.ev-micro caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.ev-table.ev-micro tbody th {
+  font-weight: 500;
+  white-space: normal;
+}
+.ev-micro td[data-slow='1'] {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.ev-micro__mark {
+  margin-right: 8px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.7;
+}
+.ev-micro .ev-res__group th {
+  padding: 16px 0 5px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ev-micro tbody:first-of-type .ev-res__group th {
+  padding-top: 10px;
+}
+.ev-micro .ev-res__group + tr > * {
+  border-top: 0;
+}
+.ev-micro .ev-res__group:hover > * {
+  background: none;
+}
+
+/* 开销分解图下面：RewindFS 不比透传慢的那几项为什么 */
+.ev-oh__why {
+  margin-top: 14px;
+  max-width: 74em;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.ev-oh__why b {
+  color: var(--text-1);
+  font-weight: 600;
+}

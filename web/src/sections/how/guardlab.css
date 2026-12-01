@@ -1,0 +1,625 @@
+/* Guardian 行为实验台（类名前缀 gl-）。紫 = 进程的写入，红 = 被判为攻击；文字一律用文字色，不用数据色。 */
+
+.gl {
+  display: grid;
+  grid-template-columns: clamp(210px, 15vw, 250px) minmax(0, 1fr) clamp(290px, 22vw, 360px);
+  gap: clamp(16px, 1.8vw, 30px);
+  align-items: start;
+}
+
+/* ---------------------------------------------------------------- 左：行为 */
+.gl-acts {
+  display: grid;
+  gap: 7px;
+}
+/* 两组：正常的工作 / 换着花样的攻击 */
+.gl-acts__group {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.gl-acts__group[data-g='attack'] {
+  margin-top: 8px;
+  color: color-mix(in srgb, var(--red) 75%, var(--text-1));
+}
+.gl-act {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1px 10px;
+  padding: 8px 12px 7px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+.gl-act:hover:not(:disabled) {
+  background: var(--bg-2);
+  border-color: color-mix(in srgb, var(--line) 55%, var(--text-2));
+}
+.gl-act:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+/* 这一项在当前内核上做不了（不是“还在加载”） */
+.gl-act[data-na='1'] {
+  cursor: not-allowed;
+}
+.gl-act[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 9%, var(--bg-1));
+  box-shadow: 0 0 0 1px var(--primary);
+}
+.gl-act__icon {
+  grid-row: 1 / span 2;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  color: var(--text-1);
+}
+.gl-act[aria-pressed='true'] .gl-act__icon {
+  color: var(--text-0);
+}
+.gl-act__title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-0);
+}
+.gl-act__state {
+  grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 18px;
+  margin-top: 1px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.gl-act:not([data-result]) .gl-act__state {
+  opacity: 0.55;
+}
+.gl-act[data-result='done'] .gl-act__state svg {
+  color: var(--green);
+}
+.gl-act[data-result='frozen'] .gl-act__state,
+.gl-act[data-result='done'] .gl-act__state {
+  color: var(--text-0);
+}
+.gl-act[data-result='frozen'] .gl-act__state svg {
+  color: var(--red);
+}
+.gl-act[data-result='running'] .gl-act__state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: gl-blink 0.9s var(--ease-in-out) infinite;
+}
+@keyframes gl-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.gl-act__desc {
+  grid-column: 2;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  /* 一行说明；完整的句子在悬停提示里 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------- 中：散点图 */
+.gl-fig {
+  min-width: 0;
+}
+.gl-figcap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  min-height: 28px;
+  margin-bottom: 8px;
+}
+.gl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  color: var(--text-1);
+  font-size: var(--fs-xs);
+}
+.gl-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.gl-legend b {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.gl-figtools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.gl-chart {
+  position: relative;
+  min-height: 300px;
+}
+.gl-svg {
+  display: block;
+  overflow: visible;
+  touch-action: pan-y;
+}
+.gl-frame {
+  fill: var(--bg-1);
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.gl-frame--strip {
+  fill: color-mix(in srgb, var(--bg-1) 55%, var(--bg-0));
+}
+.gl-grid {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.gl-tick {
+  fill: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.gl-axis {
+  fill: var(--text-1);
+  font-size: 12px;
+  font-weight: 500;
+}
+.gl-striplabel {
+  fill: var(--text-2);
+  font-size: 11.5px;
+}
+.gl-thr {
+  stroke: var(--text-2);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.gl-thr--high {
+  stroke: color-mix(in srgb, var(--red) 70%, var(--text-2));
+}
+.gl-thrlabel {
+  fill: var(--text-1);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.gl-zonelabel {
+  fill: var(--text-0);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* 点：细小的实心标记 + 2px 底色描环（互相压住时仍能分开） */
+.gl-pt {
+  fill: var(--violet);
+  stroke: var(--bg-1);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.gl-pt--hollow {
+  fill: var(--bg-1);
+  stroke: var(--violet);
+  stroke-width: 1.75;
+}
+.gl-pt--sus {
+  fill: var(--red);
+}
+.gl-pt--ghost {
+  fill: var(--text-2);
+  stroke: var(--bg-1);
+  stroke-width: 1.5;
+  opacity: 0.5;
+  transition:
+    opacity 0.15s,
+    fill 0.15s;
+}
+.gl-pt--ghost.gl-pt--hollow {
+  fill: var(--bg-1);
+  stroke: var(--text-2);
+}
+.gl-pt--ghost[data-lit='1'] {
+  fill: var(--text-0);
+  opacity: 1;
+}
+.gl-pt--ghost.gl-pt--hollow[data-lit='1'] {
+  fill: var(--bg-1);
+  stroke: var(--text-0);
+}
+.gl-node {
+  cursor: default;
+  outline: none;
+}
+.gl-node > * {
+  animation: gl-in 0.36s var(--ease-out);
+}
+@keyframes gl-in {
+  from {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+.gl-node > rect {
+  animation-name: gl-in-rot;
+}
+@keyframes gl-in-rot {
+  from {
+    opacity: 0;
+    transform: rotate(45deg) scale(2.6);
+  }
+}
+.gl-node:focus-visible > * {
+  stroke: var(--text-0);
+  stroke-width: 2;
+}
+.gl-halo {
+  fill: none;
+  stroke: var(--violet);
+  stroke-width: 1.5;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gl-halo 1.1s var(--ease-out) infinite;
+  pointer-events: none;
+}
+@keyframes gl-halo {
+  from {
+    opacity: 0.7;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+.gl-ring {
+  fill: none;
+  stroke: var(--text-0);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.gl-tip {
+  position: absolute;
+  z-index: 6;
+  display: grid;
+  gap: 1px;
+  max-width: min(360px, 78vw);
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.55;
+  pointer-events: none;
+  width: max-content;
+  transform: translateY(calc(-100% - 12px));
+}
+.gl-tip[data-below='1'] {
+  transform: translateY(14px);
+}
+.gl-tip b {
+  color: var(--text-0);
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.gl-tip .mono {
+  margin-top: 3px;
+  color: var(--text-0);
+  overflow-wrap: anywhere;
+}
+
+.gl-empty {
+  display: grid;
+  place-content: center;
+  min-height: 300px;
+  padding: 20px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.gl-tablewrap {
+  max-height: 440px;
+  overflow: auto;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+}
+.gl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+.gl-table th,
+.gl-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: right;
+  white-space: nowrap;
+}
+.gl-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.gl-table th:nth-child(2),
+.gl-table td:nth-child(2) {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.gl-table td {
+  color: var(--text-0);
+}
+.gl-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ---------------------------------------------------------------- 右：评分与结果 */
+.gl-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+.gl-proc {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 24px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.gl-proc > .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gl-score__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.gl-score__name {
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.gl-score__thr {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.gl-score__val {
+  margin: 2px 0 10px;
+  color: var(--text-0);
+  font-size: clamp(44px, 3.6vw, 60px);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+/* 进度条：轨道是填充色的浅一档；阈值是一根竖线 */
+.gl-meter {
+  --mc: var(--text-1);
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mc) 18%, var(--bg-0));
+}
+.gl-meter[data-tone='ok'] {
+  --mc: var(--green);
+}
+.gl-meter[data-tone='warn'] {
+  --mc: var(--yellow);
+}
+.gl-meter[data-tone='bad'] {
+  --mc: var(--red);
+}
+.gl-meter__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 0;
+  border-radius: 4px;
+  background: var(--mc);
+  transition: width 0.28s var(--ease-out);
+}
+.gl-meter__mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text-0);
+  box-shadow: 0 0 0 2px var(--bg-0);
+}
+
+.gl-sigs {
+  display: grid;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.gl-sig {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.gl-sig__name {
+  color: var(--text-1);
+  font-size: var(--fs-xs);
+}
+.gl-sig__value {
+  color: var(--text-0);
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.gl-sig > .gl-meter {
+  grid-column: 1 / -1;
+  height: 5px;
+}
+.gl-sig__note {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.gl-out {
+  display: grid;
+  gap: 8px;
+  min-height: 132px;
+  align-content: start;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+.gl-out[data-state='frozen'] {
+  border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+  background: color-mix(in srgb, var(--red) 7%, var(--bg-1));
+}
+.gl-out[data-state='done'] {
+  border-color: color-mix(in srgb, var(--green) 38%, var(--line));
+}
+.gl-out__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--text-0);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.gl-out__head svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-2);
+}
+.gl-out[data-state='frozen'] .gl-out__head svg {
+  color: var(--red);
+}
+.gl-out[data-state='done'] .gl-out__head svg {
+  color: var(--green);
+}
+.gl-out__label {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.gl-out__reasons {
+  display: grid;
+  gap: 5px;
+  color: var(--text-0);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+.gl-out__reasons li {
+  position: relative;
+  padding-left: 14px;
+}
+.gl-out__reasons li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.72em;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--red);
+  transform: rotate(45deg);
+}
+.gl-out__err {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  color: var(--text-0);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- 响应式 */
+@media (max-width: 1280px) {
+  .gl {
+    grid-template-columns: minmax(0, 1fr) clamp(270px, 30vw, 340px);
+  }
+  .gl-acts {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .gl-act {
+    align-content: start;
+  }
+  .gl-act__icon {
+    grid-row: 1;
+  }
+  .gl-act__desc,
+  .gl-act__state {
+    grid-column: 1 / -1;
+  }
+  .gl-act__desc {
+    margin-top: 4px;
+  }
+}
+@media (max-width: 860px) {
+  .gl {
+    grid-template-columns: 1fr;
+  }
+  .gl-acts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gl-act__desc {
+    display: none;
+  }
+  .gl-figtools .how-note {
+    display: none;
+  }
+}

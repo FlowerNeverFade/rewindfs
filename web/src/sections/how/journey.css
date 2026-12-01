@@ -1,0 +1,363 @@
+/* 一次 write() 的旅程（前缀 jn-） */
+
+.jn-scroll {
+  overflow-x: auto;
+  margin-inline: calc(clamp(16px, 1.8vw, 30px) * -1);
+  padding-inline: clamp(16px, 1.8vw, 30px);
+}
+.jn-svg {
+  width: 100%;
+  min-width: 1180px;
+  height: auto;
+  font-family: var(--font-sans);
+  overflow: visible;
+}
+.jn-mono {
+  font-family: var(--font-mono);
+}
+
+/* 两条带 */
+.jn-kernel {
+  fill: color-mix(in srgb, var(--bg-1) 78%, transparent);
+}
+.jn-boundary {
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+.jn-band {
+  fill: var(--text-1);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* 节点 */
+.jn-daemon {
+  fill: color-mix(in srgb, var(--violet) 5%, transparent);
+  stroke: color-mix(in srgb, var(--violet) 38%, var(--line));
+  stroke-width: 1;
+}
+.jn-daemon__title {
+  fill: var(--violet);
+  font-size: 16px;
+  font-weight: 600;
+}
+.jn-node rect {
+  fill: var(--bg-1);
+  stroke: var(--line);
+  stroke-width: 1;
+  transition:
+    stroke 0.25s,
+    fill 0.25s;
+}
+.jn-node[data-id='app'] rect {
+  stroke: color-mix(in srgb, var(--violet) 38%, var(--line));
+}
+.jn-node[data-on='1'] rect {
+  stroke: var(--primary);
+  stroke-width: 1.5;
+  fill: color-mix(in srgb, var(--primary) 9%, var(--bg-1));
+  filter: drop-shadow(0 0 10px var(--primary-glow));
+}
+.jn-node__title {
+  fill: var(--text-0);
+  font-size: 21px;
+  font-weight: 700;
+}
+.jn-node__title.jn-mono {
+  font-size: 20px;
+  font-weight: 600;
+}
+.jn-node__sub {
+  fill: var(--text-1);
+  font-size: 15.5px;
+}
+.jn-state {
+  fill: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+}
+.jn-state[data-wait='1'] {
+  fill: var(--yellow);
+}
+.jn-state[data-live='1'] {
+  fill: var(--primary-2);
+}
+
+/* 路径 */
+.jn-stub {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+.jn-route {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-2) 55%, var(--line));
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.jn-route--done {
+  stroke: var(--primary);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 5px var(--primary-glow));
+}
+.jn-route--extra {
+  stroke: var(--yellow);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--yellow) 30%, transparent));
+}
+.jn-extra-note text {
+  fill: var(--text-1);
+  font-size: 15.5px;
+}
+.jn-extra-note .jn-extra-note__title {
+  fill: var(--yellow);
+  font-size: 18px;
+  font-weight: 700;
+}
+.jn-arrow {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 穿越点：平时是空心编号；穿过后点亮。②③（FUSE 额外的一来一回）用警告黄 */
+.jn-cross {
+  --c: var(--text-0);
+}
+.jn-cross[data-extra='1'] {
+  --c: var(--yellow);
+}
+.jn-cross__dot {
+  fill: var(--bg-0);
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  transition:
+    fill 0.2s,
+    stroke 0.2s;
+}
+.jn-cross text {
+  fill: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  transition: fill 0.2s;
+}
+.jn-cross[data-lit='1'] .jn-cross__dot {
+  fill: var(--c);
+  stroke: var(--c);
+}
+.jn-cross[data-lit='1'] text {
+  fill: var(--bg-0);
+}
+.jn-cross__ring {
+  fill: none;
+  stroke: var(--c);
+  stroke-width: 2;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.jn-cross__flash {
+  stroke: var(--c);
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.jn-cross[data-flash='1'] .jn-cross__ring {
+  animation: jn-ring 0.9s var(--ease-out);
+}
+.jn-cross[data-flash='1'] .jn-cross__flash {
+  animation: jn-line 0.9s var(--ease-out);
+}
+@keyframes jn-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3);
+  }
+}
+@keyframes jn-line {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 中间的对照计数 */
+.jn-tally__head {
+  fill: var(--text-2);
+  font-size: 15px;
+}
+.jn-tally__label {
+  fill: var(--text-1);
+  font-size: 17px;
+  font-weight: 600;
+}
+.jn-tally__value {
+  fill: var(--text-0);
+  font-size: 16.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.jn-tally[data-final='1'] .jn-tally__label,
+.jn-tally[data-final='1'] .jn-tally__value {
+  fill: var(--text-0);
+  font-weight: 700;
+}
+.jn-pip {
+  --c: var(--text-0);
+  fill: transparent;
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  transition:
+    fill 0.2s,
+    stroke 0.2s;
+}
+.jn-pip[data-extra='1'] {
+  --c: var(--yellow);
+}
+.jn-pip--proc {
+  --c: var(--violet);
+}
+.jn-pip[data-lit='1'] {
+  fill: var(--c);
+  stroke: var(--c);
+}
+.jn-pip--onroute {
+  fill: var(--bg-0);
+}
+.jn-tally__note {
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.jn-tally__note[data-show='1'] {
+  opacity: 1;
+}
+.jn-tally__note path {
+  fill: none;
+  stroke: var(--yellow);
+  stroke-width: 1.5;
+}
+.jn-tally__note text {
+  fill: var(--yellow);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+/* 请求光点 */
+.jn-packet__glow {
+  fill: var(--primary);
+  opacity: 0.22;
+}
+.jn-packet__core {
+  fill: var(--primary);
+  stroke: var(--primary-2);
+  stroke-width: 2.5;
+}
+.jn-packet__tag {
+  fill: var(--primary-2);
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--bg-0);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+
+/* 缓解手段：常驻，走到相关的一步时点亮 */
+.jn-relief {
+  margin-top: clamp(12px, 1.4vw, 22px);
+  padding-top: clamp(12px, 1.4vw, 20px);
+  border-top: 1px solid var(--line);
+}
+.jn-relief__head {
+  margin: 0 0 12px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.jn-relief__list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+}
+.jn-relief__item {
+  display: flex;
+  gap: 12px;
+  padding: 2px clamp(12px, 1.4vw, 24px);
+  border-left: 1px solid var(--line);
+  color: var(--text-2);
+  transition: color 0.25s;
+}
+.jn-relief__item:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.jn-relief__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  transition:
+    color 0.25s,
+    border-color 0.25s,
+    background 0.25s;
+}
+.jn-relief__title {
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  line-height: 1.5;
+  transition: color 0.25s;
+}
+.jn-relief__body {
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-2);
+  transition: color 0.25s;
+}
+.jn-relief__item[data-on='1'] .jn-relief__icon {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  background: var(--green-soft);
+}
+.jn-relief__item[data-on='1'] .jn-relief__title {
+  color: var(--text-0);
+}
+.jn-relief__item[data-on='1'] .jn-relief__body {
+  color: var(--text-1);
+}
+
+@media (max-width: 1180px) {
+  .jn-relief__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 16px;
+  }
+  .jn-relief__item:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+@media (max-width: 620px) {
+  .jn-relief__list {
+    grid-template-columns: 1fr;
+  }
+  .jn-relief__item {
+    padding-left: 0;
+    border-left: 0;
+  }
+}

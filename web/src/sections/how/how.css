@@ -1,0 +1,170 @@
+/* “它是怎么工作的”的公共骨架。各章自己的样式放各自的 css，类名前缀：jn-（旅程）pl-（流水线）cdc- mv- gl- */
+
+.how-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: clamp(28px, 3.4vw, 56px);
+}
+.how-toc a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+.how-toc a:hover {
+  color: var(--text-0);
+  border-color: var(--text-2);
+}
+
+.how-ch {
+  padding-block: clamp(36px, 4.4vw, 76px);
+  border-top: 1px solid var(--line);
+  scroll-margin-top: calc(var(--nav-h) + 8px);
+}
+.how-ch:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+.how-ch:last-of-type {
+  padding-bottom: 0;
+}
+.how-ch__head {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 12px clamp(24px, 4vw, 72px);
+  align-items: end;
+  margin-bottom: clamp(20px, 2.2vw, 36px);
+}
+.how-ch__title {
+  font-size: clamp(24px, 2.1vw, 38px);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.how-ch__lead {
+  max-width: 44em;
+  color: var(--text-1);
+  font-size: var(--fs-lead);
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+@media (max-width: 960px) {
+  .how-ch__head {
+    grid-template-columns: 1fr;
+  }
+}
+
+.how-stage {
+  position: relative;
+  padding: clamp(16px, 1.8vw, 30px);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  overflow: hidden;
+}
+.how-stage--flush {
+  padding: 0;
+}
+
+.how-note {
+  --c: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--c) 40%, transparent);
+  color: var(--c);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.how-note[data-kind='real'] {
+  --c: var(--green);
+}
+
+/* 步进条 */
+.how-steps {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px 32px;
+  flex-wrap: wrap;
+  margin-top: clamp(14px, 1.6vw, 26px);
+  padding-top: clamp(14px, 1.4vw, 22px);
+  border-top: 1px solid var(--line);
+}
+.how-steps__text {
+  flex: 1 1 520px;
+  min-width: 0;
+  min-height: 5.6em;
+}
+.how-steps__title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: clamp(17px, 1.2vw, 21px);
+  font-weight: 700;
+  line-height: 1.4;
+}
+.how-steps__count {
+  flex: none;
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+.how-steps__body {
+  margin-top: 6px;
+  max-width: 56em;
+  color: var(--text-1);
+  font-size: clamp(14.5px, 1vw, 17px);
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+.how-steps__ctl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.how-steps__dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 8px;
+}
+.how-steps__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid var(--text-2);
+  transition:
+    background 0.2s,
+    border-color 0.2s,
+    transform 0.2s;
+}
+.how-steps__dot[data-done='1'] {
+  background: var(--text-2);
+}
+.how-steps__dot[aria-selected='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+  transform: scale(1.25);
+}
+.how-steps__dot:hover {
+  border-color: var(--text-0);
+}

@@ -1,0 +1,206 @@
+/* 实时模式的状态栏（样式基于 scenariobar.css 的 .pg-sb） */
+.pg-lb__row {
+  gap: 16px;
+  padding: 9px 10px;
+}
+.pg-sb__live[data-lost='1'] {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.pg-sb__live[data-lost='1'] i {
+  background: var(--red);
+  animation: none;
+}
+.pg-lb__where {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-1);
+}
+.pg-lb__verb {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-0);
+  white-space: nowrap;
+}
+.pg-sb--live[data-lost='1'] .pg-lb__verb {
+  color: var(--red);
+}
+/* 路径太长时从左边截断，保住末尾（挂载点的名字在末尾） */
+.pg-lb__mnt {
+  min-width: 0;
+  max-width: 44ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  font-size: 13px;
+}
+.pg-lb__meta {
+  flex: none;
+  display: flex;
+  gap: 18px;
+  margin: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+.pg-lb__meta div {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.pg-lb__meta dt {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-lb__meta dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-0);
+  white-space: nowrap;
+}
+
+/* FUSE 请求速率 */
+.pg-lb__rate {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+.pg-lb__rate svg {
+  display: block;
+  flex: none;
+}
+.pg-lb__base {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.pg-lb__bar {
+  fill: var(--primary);
+}
+.pg-lb__ratetext {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 128px;
+}
+.pg-lb__ratetext > span {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.pg-lb__ratetext b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-0);
+  white-space: nowrap;
+}
+.pg-lb__ratetext b .faint {
+  font-weight: 400;
+}
+.pg-sb--live .pg-sb__stats {
+  margin-left: 0;
+}
+
+/* 说明行 / 断线提示 */
+.pg-lb__say,
+.pg-sb__lost {
+  min-height: 0;
+  gap: 10px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-1);
+}
+.pg-lb__say svg {
+  flex: none;
+  color: var(--primary);
+}
+.pg-lb__say p,
+.pg-sb__lost p {
+  margin: 0;
+}
+.pg-lb__say b {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.pg-sb__lost {
+  background: var(--red-soft);
+  color: var(--text-0);
+}
+.pg-sb__lost svg {
+  flex: none;
+  color: var(--red);
+}
+.pg-sb__lost b {
+  color: var(--red);
+}
+.pg-sb--live[data-lost='1'] {
+  border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+}
+
+@media (max-width: 1640px) {
+  .pg-sb--live .pg-sb__stats {
+    display: flex;
+  }
+  .pg-lb__meta {
+    display: none;
+  }
+}
+@media (max-width: 1320px) {
+  .pg-sb--live .pg-sb__stats {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .pg-lb__row {
+    flex-wrap: wrap;
+    gap: 8px 14px;
+  }
+  .pg-lb__rate {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .pg-lb__mnt {
+    max-width: 26ch;
+  }
+}
+
+/* 同一个地址上有守护进程，但页面没能连上它：醒目地说明“下面不是你的挂载点” */
+.pg-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--yellow) 55%, var(--line));
+  border-radius: 12px;
+  background: var(--yellow-soft);
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-0);
+}
+.pg-notice svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--yellow);
+}
+.pg-notice p {
+  margin: 0;
+}
+.pg-notice b {
+  color: var(--yellow);
+}
+/* 页面最上方的那一份：在导航栏下面、首屏之上 */
+.pg-notice--top {
+  width: min(100% - var(--page-pad) * 2, var(--page-max));
+  margin: calc(var(--nav-h) + 14px) auto -8px;
+}

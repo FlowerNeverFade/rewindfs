@@ -1,0 +1,178 @@
+/* 驾驶舱的整体布局。各面板自己的样式在各自的 css 里。 */
+
+.pg {
+  padding-bottom: clamp(48px, 5vw, 90px);
+}
+.pg__inner {
+  width: min(100% - 2 * clamp(12px, 2vw, 40px), 1900px);
+  margin-inline: auto;
+}
+.pg__head {
+  margin-inline: calc(var(--page-pad) - clamp(12px, 2vw, 40px));
+  margin-bottom: clamp(20px, 2.2vw, 36px);
+}
+
+/* 实时仪表盘：驾驶舱直接顶到导航栏下面，一屏放完 */
+.pg--dash {
+  padding-top: calc(var(--nav-h) + 10px);
+  padding-bottom: clamp(28px, 3vw, 48px);
+}
+.pg--dash .pg-cockpit {
+  height: clamp(760px, calc(100vh - var(--nav-h) - 22px), 1400px);
+}
+
+.pg-cockpit {
+  --gap: 10px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) clamp(190px, 22vh, 250px);
+  gap: var(--gap);
+  /* 滚到位后整块正好占满导航栏以下的一屏 */
+  height: clamp(800px, calc(100vh - var(--nav-h) - 22px), 1100px);
+  scroll-margin-top: calc(var(--nav-h) + 10px);
+}
+
+.pg-grid {
+  display: grid;
+  grid-template-columns: clamp(220px, 15.5vw, 300px) minmax(0, 1fr) clamp(380px, 28vw, 540px);
+  grid-template-rows: minmax(0, 1.08fr) minmax(0, 1fr);
+  grid-template-areas:
+    'tree viewer ops'
+    'tree term side';
+  gap: var(--gap);
+  min-height: 0;
+}
+.pg-tree {
+  grid-area: tree;
+}
+.pg-view {
+  grid-area: viewer;
+}
+.pg-term {
+  grid-area: term;
+}
+.pg-ops {
+  grid-area: ops;
+}
+.pg-side {
+  grid-area: side;
+}
+.pg-side .panel__head {
+  padding-left: 4px;
+}
+.pg-side .tabs__tab {
+  font-size: 13px;
+}
+
+.pg-boot {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  height: 420px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-lg);
+  color: var(--text-1);
+  text-align: center;
+}
+.pg-boot a {
+  color: var(--cyan);
+  text-decoration: underline;
+}
+
+/* 矮屏（如 1366×768）：压缩场景栏与时间轴，让整个驾驶舱仍然一屏放得下。
+   选择器带上 .pg-cockpit 前缀：这些规则要盖过各面板自己的样式表（它们在本文件之后加载）。 */
+@media (max-height: 860px) and (min-width: 1181px) {
+  .pg-cockpit {
+    --gap: 8px;
+    grid-template-rows: auto minmax(0, 1fr) 168px;
+    height: clamp(640px, calc(100vh - var(--nav-h) - 14px), 1100px);
+  }
+  /* 实时仪表盘在矮屏上同样要一屏放完（.pg--dash 的常规规则优先级更高，这里单独写一条） */
+  .pg--dash {
+    padding-top: calc(var(--nav-h) + 6px);
+  }
+  .pg--dash .pg-cockpit {
+    height: clamp(620px, calc(100vh - var(--nav-h) - 14px), 1100px);
+  }
+  .pg--dash .pg-lb__say {
+    display: none;
+  }
+  .pg-cockpit .pg-sb__row {
+    padding: 6px;
+  }
+  .pg-cockpit .pg-sb__pick {
+    height: 40px;
+  }
+  .pg-cockpit .pg-sb__pick-icon {
+    width: 26px;
+    height: 26px;
+  }
+  .pg-cockpit .pg-sb__pick-text span {
+    display: none;
+  }
+  .pg-cockpit .pg-sb__say {
+    min-height: 50px;
+    padding: 6px 12px;
+  }
+  .pg-cockpit .pg-sb__body {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .pg-cockpit .pg-sb__title {
+    font-size: 14px;
+  }
+  .pg-cockpit .pg-term__suggest {
+    display: none;
+  }
+  .pg-cockpit .pg-tree__row {
+    height: 20px;
+  }
+}
+@media (max-width: 1500px) {
+  .pg-cockpit .pg-tree__size {
+    display: none;
+  }
+}
+
+/* 平板：两列 */
+@media (max-width: 1180px) {
+  .pg-cockpit {
+    height: auto;
+    grid-template-rows: auto auto 220px;
+  }
+  .pg-grid {
+    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-rows: 380px 340px 400px;
+    grid-template-areas:
+      'tree viewer'
+      'tree term'
+      'ops side';
+  }
+}
+
+/* 手机：纵向堆叠，时间轴挪到最上面（它是主角） */
+@media (max-width: 760px) {
+  .pg-cockpit {
+    grid-template-rows: auto;
+  }
+  .pg-cockpit > .pg-tl {
+    order: 1;
+    height: 210px;
+  }
+  .pg-cockpit > .pg-grid {
+    order: 2;
+  }
+  .pg-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 320px 300px 340px 360px 420px;
+    grid-template-areas:
+      'term'
+      'tree'
+      'viewer'
+      'ops'
+      'side';
+  }
+  .pg-view__body {
+    grid-template-columns: minmax(0, 1fr) 150px;
+  }
+}

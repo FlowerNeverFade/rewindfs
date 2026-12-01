@@ -1,0 +1,120 @@
+/* RewindFS 设计令牌 —— 色值与语义逐项取自 docs/BRAND.md，不得在组件里另写色值。 */
+
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter-latin-var.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+  /* 弯引号、破折号、省略号留给中文字体（全角、居中），其余拉丁字符用 Inter */
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-2013, U+2015-2017,
+    U+201A-201B, U+201E-2025, U+2027-206F, U+20AC, U+2122, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/jetbrains-mono-latin-var.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Noto Sans SC';
+  src: url('../assets/fonts/noto-sans-sc-subset.woff2') format('woff2');
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: block;
+}
+/* 等宽符号：箭头、≥、●、⚠、制表符……取自完整版 JetBrains Mono（OFL-1.1），只含用到的那些。
+   上面的 latin 子集不带它们；没有这一份，终端里的符号会由中文字体提供（全角，挤占后一个格子）。 */
+@font-face {
+  font-family: 'JetBrains Mono Symbols';
+  src: url('../assets/fonts/jetbrains-mono-symbols.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+/* 自己画的几个符号（○ ✓ ✔ ✗ ✘）：真实的 rewind 命令行会打印 ✔ 和 ○，JetBrains Mono 没有这两个字形。
+   由 scripts/make-symbol-font.mjs 生成，进宽与 JetBrains Mono 相同。 */
+@font-face {
+  font-family: 'RewindFS Symbols';
+  src: url('../assets/fonts/rewind-symbols.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+25CB, U+2713-2714, U+2717-2718;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* 底色与文字 */
+  --bg-0: #0a0e1a;
+  --bg-1: #111729;
+  --bg-2: #1a2238;
+  --line: #2a3350;
+  --text-0: #eef2ff;
+  --text-1: #a9b4d0;
+  --text-2: #6b789c;
+
+  /* 语义色：橙 = RewindFS / 现在，青 = 过去 / 历史，绿 = 新增 / 恢复，红 = 删除 / 攻击，黄 = 修改 / 警告，紫 = 进程 / Agent */
+  --primary: #ff7a3d;
+  --primary-2: #ffb86b;
+  --cyan: #4fd8eb;
+  --green: #3ddc97;
+  --red: #ff4d6a;
+  --yellow: #ffc857;
+  --violet: #9b8cff;
+
+  --grad-primary: linear-gradient(135deg, #ff7a3d 0%, #ffb86b 100%);
+  --grad-time: linear-gradient(90deg, #4fd8eb, #9b8cff);
+
+  /* 派生：同一色相的低透明度铺底（不引入新色相） */
+  --primary-soft: color-mix(in srgb, var(--primary) 14%, transparent);
+  --primary-glow: color-mix(in srgb, var(--primary) 20%, transparent);
+  --cyan-soft: color-mix(in srgb, var(--cyan) 12%, transparent);
+  --green-soft: color-mix(in srgb, var(--green) 13%, transparent);
+  --red-soft: color-mix(in srgb, var(--red) 14%, transparent);
+  --yellow-soft: color-mix(in srgb, var(--yellow) 13%, transparent);
+  --violet-soft: color-mix(in srgb, var(--violet) 15%, transparent);
+  --line-soft: color-mix(in srgb, var(--line) 55%, transparent);
+  --bg-hover: color-mix(in srgb, var(--bg-2) 70%, var(--line));
+  --on-primary: #1c0d04;
+
+  /* 操作类型 → 颜色（时间轴刻度、操作流徽标、图例共用） */
+  --k-create: var(--green);
+  --k-write: var(--yellow);
+  --k-delete: var(--red);
+  --k-rename: var(--text-1);
+  --k-meta: var(--text-2);
+  --k-rewind: var(--primary);
+  --k-tag: var(--cyan);
+
+  /* 字体 */
+  --font-sans: 'Inter', 'RewindFS Symbols', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  /* 内联的字体排在系统字体前面：JetBrains Mono 没有的字符（中文、箭头、几何符号）先由内联的 Noto Sans SC 子集接手，
+     这样每台机器上看到的都是同一套字形；系统的等宽字体只做最后的兜底。 */
+  --font-mono: 'JetBrains Mono', 'JetBrains Mono Symbols', 'RewindFS Symbols', 'Noto Sans SC', 'Cascadia Code', Consolas, 'Microsoft YaHei', monospace;
+
+  /* 字号阶梯（纯四度 1.333；投影时最小不低于 12px） */
+  --fs-hero: clamp(52px, 7.4vw, 142px);
+  --fs-h2: clamp(32px, 3.1vw, 58px);
+  --fs-h3: clamp(21px, 1.5vw, 28px);
+  --fs-lead: clamp(17px, 1.15vw, 21px);
+  --fs-body: 16px;
+  --fs-sm: 14px;
+  --fs-xs: 12.5px;
+  --fs-mono: 13px;
+
+  /* 形状 */
+  --r-sm: 6px;
+  --r: 10px;
+  --r-lg: 14px;
+
+  /* 版心 */
+  --page-pad: clamp(18px, 3.6vw, 72px);
+  --page-max: 1640px;
+  --nav-h: 56px;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0A0E1A" />
+    <title>RewindFS 溯时文件系统 — 给文件系统一颗后悔药</title>
+    <meta
+      name="description"
+      content="RewindFS：基于 Rust + FUSE（fuser）的可倒带、可追责、自防御的用户态文件系统。每一次写入都是一个版本，每一次事故都能倒带。"
+    />
+    <link rel="icon" type="image/svg+xml" href="__FAVICON__" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0a0e1a;
+        color: #eef2ff;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>这个页面需要 JavaScript：演示里的文件系统内核就运行在你的浏览器里。</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,140 @@
+.rl {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 9fr);
+  gap: 20px clamp(28px, 4vw, 72px);
+  align-items: start;
+  margin-top: clamp(40px, 4.6vw, 84px);
+  padding-top: clamp(28px, 3vw, 48px);
+  border-top: 1px solid var(--line);
+  scroll-margin-top: calc(var(--nav-h) + 16px);
+}
+.rl__text p {
+  margin-top: 12px;
+  max-width: 30em;
+  color: var(--text-1);
+  font-size: var(--fs-body);
+  line-height: 1.85;
+}
+.rl__text .rl__fine {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.rl__table {
+  min-width: 0;
+  overflow-x: auto;
+}
+.rl table {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.rl th,
+.rl td {
+  padding: 11px 16px 11px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.rl thead th {
+  padding-top: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rl tbody th {
+  color: var(--text-0);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.rl-venue {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+.rl-form {
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+/* 是 / 部分 / 否：实心、半实心、空心 —— 形状加文字，不只靠颜色 */
+.rl-cell {
+  white-space: nowrap;
+  color: var(--text-1);
+}
+.rl-mark {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-2);
+  vertical-align: -1px;
+}
+.rl-cell[data-level='yes'] .rl-mark {
+  background: var(--text-0);
+  border-color: var(--text-0);
+}
+.rl-cell[data-level='partial'] .rl-mark {
+  border-color: var(--text-1);
+  background: linear-gradient(90deg, var(--text-1) 50%, transparent 50%);
+}
+.rl-cell[data-level='yes'] .rl-level {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.rl-cell[data-level='no'] {
+  color: var(--text-2);
+}
+.rl-detail {
+  display: block;
+  padding-left: 17px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.rl-note {
+  min-width: 300px;
+  color: var(--text-1);
+}
+.rl-src {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.rl-src:hover {
+  color: var(--cyan);
+}
+
+/* 本作品这一行：橙色 = RewindFS */
+.rl tr[data-self='1'] th,
+.rl tr[data-self='1'] td {
+  border-bottom: 0;
+  background: var(--primary-soft);
+}
+.rl tr[data-self='1'] th {
+  padding-left: 12px;
+  color: var(--primary);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+.rl tr[data-self='1'] .rl-cell[data-level='yes'] .rl-mark {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.rl tr[data-self='1'] .rl-note {
+  color: var(--text-0);
+}
+
+@media (max-width: 1180px) {
+  .rl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

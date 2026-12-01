@@ -1,0 +1,185 @@
+/* FUSE 请求时延面板（实时模式） */
+.pg-lat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 14px;
+}
+.pg-lat__table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.pg-lat__cap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.pg-lat__key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-lat__key i {
+  position: static;
+  display: inline-block;
+  transform: none;
+}
+.pg-lat__keyline {
+  width: 18px;
+  height: 2px;
+  background: color-mix(in srgb, var(--text-2) 70%, transparent);
+}
+.pg-lat__table thead th {
+  height: 22px;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-align: left;
+  white-space: nowrap;
+}
+.pg-lat__table th:first-child {
+  width: 104px;
+}
+.pg-lat__table .pg-lat__n {
+  width: 58px;
+  padding-right: 12px;
+  text-align: right;
+}
+.pg-lat__table .pg-lat__v {
+  width: 66px;
+  text-align: right;
+}
+/* 刻度：与每一行的图共用同一个横向坐标 */
+.pg-lat__axis {
+  position: relative;
+  overflow: visible;
+}
+.pg-lat__axis span {
+  position: absolute;
+  bottom: 4px;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+.pg-lat__axis span:first-child {
+  transform: none;
+}
+.pg-lat__axis span:last-child {
+  transform: translateX(-100%);
+}
+
+.pg-lat__row > * {
+  height: 24px;
+  padding: 0;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+.pg-lat__row:hover > * {
+  background: color-mix(in srgb, var(--bg-2) 55%, transparent);
+}
+.pg-lat__op {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--text-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 最近一次取样里有请求进来：行首的小点亮起 */
+.pg-lat__op i {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 7px 2px 1px;
+  border-radius: 50%;
+  background: var(--line);
+  transition: background 0.5s;
+}
+.pg-lat__row[data-active='1'] .pg-lat__op i {
+  background: var(--green);
+  transition: none;
+}
+.pg-lat__n {
+  color: var(--text-1);
+}
+.pg-lat__v {
+  color: var(--text-0);
+}
+.pg-lat__plot {
+  position: relative;
+  background-image: var(--lat-grid);
+}
+.pg-lat__row:hover .pg-lat__plot {
+  background-image: var(--lat-grid);
+  background-color: color-mix(in srgb, var(--bg-2) 55%, transparent);
+}
+.pg-lat__range {
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text-2) 70%, transparent);
+}
+.pg-lat__p99 {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 9px;
+  margin: -4.5px 0 0 -1px;
+  border-radius: 1px;
+  background: var(--text-1);
+}
+.pg-lat__p50 {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--bg-1);
+}
+.pg-lat__key .pg-lat__p50,
+.pg-lat__key .pg-lat__p99 {
+  margin: 0;
+  box-shadow: none;
+}
+
+/* 内部阶段：不是 FUSE 请求，弱化显示 */
+.pg-lat__sub th {
+  height: 26px;
+  padding: 8px 0 2px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-align: left;
+  white-space: normal;
+}
+.pg-lat__row.is-stage .pg-lat__op {
+  color: var(--text-1);
+}
+.pg-lat__row.is-stage .pg-lat__p50 {
+  background: var(--text-1);
+}
+.pg-lat__note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}

@@ -1,0 +1,605 @@
+/* “真机回放”：实测证据分区的最后一个子区块（asciicast 终端录制的回放器）。类名前缀 rp-。
+ * 版式：延续 evidence.css —— 不套卡片，与上面的图表区只隔一条发丝线，留白同 .ev-region；
+ *       左边（窄了在上面）是录制列表，右边是终端窗口（同 .panel 的描边窗口）+ 控制条。
+ * 字号：终端字号完全由 CSS 算 —— 按可用宽度让 cols 列恰好放下，封顶 16px、保底 9px（再窄就横向滚动）；
+ *       窗口宽 = cols × 1ch，画面高 = rows × 行高。没有任何 JS 测量，所以不会有布局跳动。
+ *       格子的宽、高都用 ch 写而不用 em：浏览器设了“最小字号”（中文版桌面 Chrome 默认 12px）时，
+ *       ch 跟着实际画出来的字走，em 不跟 —— 这样小字号被浏览器抬高之后，格子仍然和字对得上。
+ * 颜色：ANSI 16 色映射到品牌色；进度条沿用时间轴母题 —— 放过的部分是青色（过去），播放头是橙色（现在）。 */
+
+.rp {
+  /* 作为 .ev-grid 的最后一个孩子：占满一行；发丝线与留白和 .ev-region 相同 */
+  grid-column: 1 / -1;
+  min-width: 0;
+  /* 极窄的屏幕（< 344px）上，12 列网格光是列间距就比版心宽：这一块不跟着溢出 */
+  max-width: calc(100vw - 2 * var(--page-pad));
+  padding-block: clamp(26px, 2.6vw, 44px);
+  border-top: 1px solid var(--line);
+  container: rp / inline-size;
+
+  --rp-gap: var(--ev-gap, clamp(28px, 3.4vw, 68px));
+}
+.rp:last-child {
+  padding-bottom: 0;
+}
+
+.rp-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(22px, 2.4vw, 32px) var(--rp-gap);
+}
+.rp-side {
+  min-width: 0;
+}
+.rp-lead {
+  margin-top: 8px;
+  max-width: 34em;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+/* ---------------------------------------------------------------- 录制列表 */
+.rp-list {
+  display: grid;
+  gap: 4px;
+  max-width: 600px;
+  margin-top: 20px;
+}
+/* 空状态下列表上面的一句话：这些是将会出现的 */
+.rp-listcap {
+  margin-top: 20px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.rp-listcap + .rp-list {
+  margin-top: 8px;
+}
+.rp-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 14px 9px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  color: var(--text-1);
+  text-align: left;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+button.rp-item:hover {
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+  color: var(--text-0);
+}
+.rp-item[aria-pressed='true'] {
+  background: var(--bg-1);
+  border-color: var(--line);
+  color: var(--text-0);
+}
+.rp-item__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.rp-item[aria-pressed='true'] .rp-item__icon {
+  border-color: color-mix(in srgb, var(--primary) 50%, transparent);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.rp-item__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.rp-item__title {
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-item__meta {
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-item__dur {
+  flex: none;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+/* 还没录的那几段：占着位置，但点不了 */
+.rp-item--todo {
+  color: var(--text-2);
+}
+.rp-item--todo .rp-item__icon {
+  border-style: dashed;
+}
+.rp-item--todo .rp-item__title {
+  font-weight: 500;
+}
+.rp-item--todo .rp-item__dur {
+  font-family: var(--font-sans);
+}
+
+.rp-pending {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 600px;
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+}
+.rp-pending > :first-child {
+  flex: none;
+}
+.rp-pending > svg {
+  margin-top: 3px;
+  color: var(--yellow);
+}
+
+/* ---------------------------------------------------------------- 终端窗口 */
+.rp-fig {
+  /* 窗口最多能有多宽：790px 时 100 列正好是 12.6px 的字，64 列顶到 16px；再宽没有意义 */
+  --rp-avail: min(100cqw, 790px);
+  --rp-pad: 14px; /* 画面左右的内边距 */
+  --rp-lh: 1.4; /* 行高（相对字号） */
+  --rp-row: calc(var(--rp-lh) / 0.6 * 1ch); /* 一行的高度：等宽字体里 1ch = 0.6em */
+  --rp-chrome: calc(2 * var(--rp-pad) + 2px); /* 左右内边距 + 两条描边 */
+
+  min-width: 0;
+  margin: 0;
+  /* 字体与字号放在整个画框上，窗口宽度才能直接用 ch 写；标题栏、控制条、图注各自改回正文字体 */
+  font-family: var(--font-mono);
+  /* 等宽字体一个字符宽 0.6em：字号 =（可用宽度 − 边距）÷（cols × 0.6），封顶 16px、保底 9px。
+   * 多留 1px：免得小数取整让画面刚好多出一丝、冒出横向滚动条 */
+  font-size: clamp(9px, calc((var(--rp-avail) - var(--rp-chrome) - 1px) / (var(--rp-cols) * 0.6)), 16px);
+  width: calc(var(--rp-cols) * 1ch + var(--rp-chrome) + 1px);
+  max-width: var(--rp-avail);
+}
+.rp-term {
+  width: 100%;
+  container: rp-term / inline-size;
+}
+.rp-term > .panel__head {
+  font-family: var(--font-sans);
+}
+.rp-term .panel__title {
+  min-width: 0;
+}
+.rp-term__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rp-term > .rp-term__body {
+  overflow: visible;
+}
+.rp-hint {
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.rp-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-1);
+  font-size: 10.5px;
+}
+
+.rp-view {
+  position: relative;
+}
+.rp-screen {
+  --rp-fg: var(--text-0);
+  --rp-bg: var(--bg-0);
+  /* ANSI 16 色 → 品牌色：红 = 删除 / 攻击，绿 = 新增 / 恢复，黄 = 修改 / 警告，蓝与青 = 青，品红 = 紫 */
+  --rp-c0: var(--bg-2);
+  --rp-c1: var(--red);
+  --rp-c2: var(--green);
+  --rp-c3: var(--yellow);
+  --rp-c4: var(--cyan);
+  --rp-c5: var(--violet);
+  --rp-c6: var(--cyan);
+  --rp-c7: var(--text-0);
+  --rp-c8: var(--text-2);
+  --rp-c9: var(--red);
+  --rp-c10: var(--green);
+  --rp-c11: var(--yellow);
+  --rp-c12: var(--cyan);
+  --rp-c13: var(--violet);
+  --rp-c14: var(--cyan);
+  --rp-c15: var(--text-0);
+
+  padding: 10px var(--rp-pad) 12px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  background: var(--rp-bg);
+  color: var(--rp-fg);
+  line-height: var(--rp-row);
+  white-space: pre;
+  font-variant-ligatures: none;
+  font-kerning: none;
+}
+.rp-screen:focus-visible {
+  outline-offset: -2px;
+  border-radius: 0;
+}
+.rp-grid {
+  position: relative;
+  isolation: isolate;
+  width: calc(var(--rp-cols) * 1ch);
+  height: calc(var(--rp-rows) * var(--rp-row));
+}
+.rp-line {
+  position: relative;
+  z-index: 1;
+  height: var(--rp-row);
+  overflow: hidden;
+}
+/* 宽字符（CJK 等）占 2 格、其它非 ASCII 字符占 1 格：各自一个定宽盒子，落到回退字体上也不会把后面的列挤歪 */
+.rp-w,
+.rp-n {
+  display: inline-block;
+  text-align: center;
+}
+.rp-w {
+  width: 2ch;
+}
+.rp-n {
+  width: 1ch;
+}
+/* 带背景色的一段：盒子撑满整行高，上下两行之间不露缝 */
+.rp-bg {
+  display: inline-block;
+}
+/* 制表符与方块元素自己画：回退字体里的字形宽高都对不上格子，横线会断、竖线在行间接不上。
+ * 字符还留在 DOM 里（复制出来的文本不变），只是不显示字形。 */
+.rp-box,
+.rp-blk {
+  -webkit-text-fill-color: transparent;
+}
+.rp-box::before,
+.rp-box::after,
+.rp-blk::before {
+  content: '';
+  position: absolute;
+}
+/* 制表符：1px 的横、竖两笔，相对整行按列号（--c）定位，而不是相对字符自己的盒子 ——
+ * 盒子宽度的小数取整会沿着一行累积，按列号算就没有累积，上下几行的竖线落在同一列像素上。
+ * 没有某个方向的笔画时，那一笔只画到格子中心。 */
+.rp-box {
+  --bx-mid: calc(0.5ch - 0.5px); /* 格子中心那一列像素的左边 */
+  --bx-l: var(--bx-mid); /* 横线从哪儿起 */
+  --bx-e: calc(0.5ch + 0.5px); /* 横线到哪儿止 */
+  --bx-u: calc(50% - 0.5px); /* 竖线离行顶、行底多远 */
+  --bx-d: calc(50% - 0.5px);
+}
+.rp-box-l {
+  --bx-l: 0px;
+}
+.rp-box-r {
+  --bx-e: calc(1ch + 0.5px); /* 多搭半个像素，和右边那格的横线接上 */
+}
+.rp-box-u {
+  --bx-u: 0px;
+}
+.rp-box-d {
+  --bx-d: 0px;
+}
+.rp-box::before {
+  top: calc(50% - 0.5px);
+  left: calc(var(--c) * 1ch + var(--bx-l));
+  width: calc(var(--bx-e) - var(--bx-l));
+  height: 1px;
+  background: currentColor;
+}
+.rp-box::after {
+  top: var(--bx-u);
+  bottom: var(--bx-d);
+  left: calc(var(--c) * 1ch + var(--bx-mid));
+  width: 1px;
+  background: currentColor;
+}
+/* 方块元素：把格子按比例填上（--bw / --bh 是宽高，--bp 靠哪边，--bo 是网点的浓度） */
+.rp-blk {
+  position: relative;
+  height: var(--rp-row);
+  vertical-align: top;
+}
+.rp-blk::before {
+  inset: 0;
+  background: linear-gradient(currentColor, currentColor) var(--bp, center) / var(--bw, 100%) var(--bh, 100%) no-repeat;
+  opacity: var(--bo, 1);
+}
+.rp-b {
+  font-weight: 700;
+}
+.rp-dim {
+  opacity: 0.6;
+}
+.rp-i {
+  font-style: italic;
+}
+.rp-u {
+  text-decoration: underline;
+}
+.rp-s {
+  text-decoration: line-through;
+}
+.rp-u.rp-s {
+  text-decoration: underline line-through;
+}
+:is(.rp-u, .rp-s) > :is(.rp-w, .rp-n) {
+  text-decoration: inherit;
+}
+/* 光标：橙色方块，垫在文字下面 */
+.rp-cursor {
+  position: absolute;
+  z-index: 0;
+  left: calc(var(--x) * 1ch);
+  top: calc(var(--y) * var(--rp-row) + 0.16ch);
+  width: calc(var(--w, 1) * 1ch);
+  height: calc(var(--rp-row) - 0.32ch);
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+/* 未播放：画面中央一个明显的播放按钮（压在第一帧上，略微压暗）；点画面任何地方都开始播放 */
+.rp-poster {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg-0) 45%, transparent);
+  font-family: var(--font-sans);
+  cursor: pointer;
+}
+
+/* 空状态：同样的画框，画面里写明缺什么 */
+.rp-hole {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  text-align: center;
+}
+.rp-hole > svg {
+  color: var(--text-2);
+}
+.rp-hole__title {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.rp-hole__how {
+  max-width: 30em;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  text-wrap: pretty;
+}
+
+/* ---------------------------------------------------------------- 控制条 */
+.rp-ctl {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-1);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+.rp-ctl[inert] > * {
+  opacity: 0.5;
+}
+.rp-ctl__play {
+  min-width: 94px; /* “再放一遍”放得下：换文字时按钮不变宽 */
+}
+.rp-bar {
+  flex: 1 1 120px;
+  display: flex;
+  align-items: center;
+  min-width: 96px;
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+.rp-bar:focus-visible {
+  outline-offset: 0;
+  border-radius: 8px;
+}
+.rp-bar__track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.rp-bar__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--rp-p, 0%);
+  border-radius: inherit;
+  background: var(--cyan);
+}
+.rp-bar__thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--rp-p, 0%);
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-glow);
+  transition: transform 0.15s var(--ease-out);
+}
+.rp-bar:hover .rp-bar__thumb,
+.rp-bar:focus-visible .rp-bar__thumb {
+  transform: scale(1.2);
+}
+.rp-bar[aria-disabled='true'] {
+  cursor: default;
+}
+.rp-bar[aria-disabled='true'] .rp-bar__thumb {
+  background: var(--text-2);
+  box-shadow: none;
+  transform: none;
+}
+.rp-time {
+  flex: none;
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 窗口本身窄的时候（手机，或 64 列的小窗口）：进度条独占一行，其余控件排在下面 */
+@container rp-term (max-width: 540px) {
+  .rp-hint {
+    display: none;
+  }
+  .rp-ctl {
+    flex-wrap: wrap;
+    column-gap: 8px;
+  }
+  .rp-bar {
+    order: -1;
+    flex: 1 0 100%;
+  }
+  .rp-time {
+    margin-left: auto;
+  }
+}
+@container rp-term (max-width: 400px) {
+  .rp-size {
+    display: none;
+  }
+  /* 360px 宽的手机：收一点边距和间隔，播放、时间、倍速才排得进同一行 */
+  .rp-ctl {
+    column-gap: 6px;
+    padding-inline: 10px;
+  }
+}
+
+/* ---------------------------------------------------------------- 图注：这段录制是怎么来的 */
+.rp-cap {
+  margin-top: 14px;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+/* 黄色提示：眼前这一段不是 RewindFS 的演示（录制器自检用） */
+.rp-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--yellow) 38%, transparent);
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--yellow) 7%, transparent);
+  color: var(--text-0);
+  line-height: 1.65;
+}
+.rp-note > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--yellow);
+}
+/* “列表在左边 / 在上面”：跟着版式换说法 */
+.rp-where--side {
+  display: none;
+}
+
+/* 各项之间一条竖线。竖线画在每一项的左边，整行往左挪 15px 再把那 15px 裁掉：
+ * 折行之后每行第一项的竖线正好被裁掉，行尾也不会悬着一条。 */
+.rp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 0;
+  margin: 8px 0 0 -15px;
+  clip-path: inset(0 0 0 15px);
+}
+.rp-meta > div {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding-inline: 14px;
+  border-left: 1px solid var(--line);
+  white-space: nowrap;
+}
+.rp-meta dt {
+  color: var(--text-2);
+}
+.rp-meta dd {
+  margin: 0;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- 宽屏：列表在左，终端在右 */
+@container rp (min-width: 1180px) {
+  .rp-body {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .rp-fig {
+    justify-self: end;
+  }
+  .rp-where--side {
+    display: inline;
+  }
+  .rp-where--top {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------- 手机：终端窗口通栏，64 列才放得下 */
+@container rp (max-width: 520px) {
+  .rp-fig {
+    --rp-avail: calc(100cqw + 2 * var(--page-pad));
+    --rp-pad: 6px;
+    --rp-chrome: calc(2 * var(--rp-pad));
+    width: var(--rp-avail);
+    margin-inline: calc(-1 * var(--page-pad));
+  }
+  .rp-term {
+    border-inline: 0;
+    border-radius: 0;
+  }
+  .rp-cap {
+    padding-inline: var(--page-pad);
+  }
+}

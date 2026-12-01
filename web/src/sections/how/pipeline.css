@@ -1,0 +1,507 @@
+/* 写入流水线（前缀 pl-）：同一根数据条一路变形。位置由组件给出，这里只管样子与过渡。 */
+
+.pl-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: clamp(14px, 1.6vw, 24px);
+}
+
+/* 八站站名：既是进度，也可以点 */
+.pl-rail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pl-rail::-webkit-scrollbar {
+  display: none;
+}
+.pl-rail__item {
+  flex: 1 0 auto;
+  display: flex;
+  align-items: center;
+}
+.pl-rail__item + .pl-rail__item::before {
+  content: '';
+  flex: 1;
+  min-width: 10px;
+  height: 1px;
+  margin-inline: 4px;
+  background: var(--line);
+}
+.pl-rail__item[data-done='1'] + .pl-rail__item::before {
+  background: var(--text-2);
+}
+.pl-rail__btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color 0.2s,
+    background 0.2s,
+    border-color 0.2s;
+}
+.pl-rail__btn:hover {
+  color: var(--text-0);
+}
+.pl-rail__no {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.pl-rail__item[data-done='1'] .pl-rail__btn {
+  color: var(--text-1);
+}
+.pl-rail__item[data-done='1'] .pl-rail__no {
+  background: var(--text-2);
+  border-color: var(--text-2);
+  color: var(--bg-0);
+}
+.pl-rail__btn[aria-current='step'] {
+  color: var(--text-0);
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  background: var(--primary-soft);
+}
+.pl-rail__btn[aria-current='step'] .pl-rail__no {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+/* 画布 */
+.pl-scroll {
+  overflow-x: auto;
+}
+.pl-canvas {
+  --move: 0.6s var(--ease-in-out);
+  position: relative;
+  min-width: 900px;
+  height: 284px;
+}
+.pl-canvas > * {
+  position: absolute;
+}
+
+.pl-cap {
+  left: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--text-0);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pl-cap__dim {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+.pl-legend {
+  right: 0;
+  display: flex;
+  gap: 16px;
+}
+.pl-key {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-1);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.pl-key[data-on='1'] {
+  display: inline-flex;
+}
+.pl-key::before {
+  content: '';
+  width: 14px;
+  height: 10px;
+  border-radius: 3px;
+}
+.pl-key[data-k='dirty']::before {
+  background: var(--yellow);
+}
+.pl-key[data-k='old']::before {
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-key[data-k='new']::before {
+  background: var(--primary);
+}
+.pl-key[data-k='ref']::before {
+  border: 1px dashed color-mix(in srgb, var(--primary) 70%, transparent);
+}
+
+.pl-filebg {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cyan) 24%, var(--bg-2));
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.pl-filebg[data-on='1'] {
+  opacity: 1;
+}
+
+/* 没被碰到的区 */
+.pl-region {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--cyan) 24%, var(--bg-2));
+  transition:
+    left var(--move),
+    width var(--move),
+    background 0.4s,
+    opacity 0.4s,
+    border-radius 0.4s;
+}
+.pl-region[data-side='r0'] {
+  border-radius: 8px 0 0 8px;
+}
+.pl-region[data-side='r2'] {
+  border-radius: 0 8px 8px 0;
+}
+.pl-region[data-state='idle'] {
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-region[data-state='stub'] {
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 6px;
+  opacity: 0.7;
+}
+.pl-region__label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  color: var(--text-1);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+.pl-region__label em {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--text-2);
+}
+.pl-region[data-state='idle'] .pl-region__label {
+  opacity: 1;
+  transition-delay: 0.15s;
+}
+
+.pl-focus {
+  border-radius: 10px;
+  border: 1.5px solid var(--primary);
+  box-shadow: 0 0 18px var(--primary-glow);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.3s,
+    left var(--move),
+    width var(--move);
+}
+.pl-focus[data-on='1'] {
+  opacity: 1;
+}
+.pl-focus span {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pl-off {
+  transform: translateX(-50%);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+.pl-off[data-edge='l'] {
+  transform: none;
+}
+.pl-off[data-edge='r'] {
+  transform: translateX(-100%);
+}
+.pl-off[data-on='1'] {
+  opacity: 1;
+}
+
+/* 块 */
+.pl-chunk {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: color-mix(in srgb, var(--cyan) 24%, var(--bg-2));
+  border-radius: 0;
+  transition:
+    left var(--move),
+    top var(--move),
+    width var(--move),
+    background 0.4s,
+    border-radius 0.4s,
+    box-shadow 0.4s,
+    opacity 0.4s;
+}
+.pl-chunk[data-state='solid']:not([data-last='1']) {
+  /* 首尾相接时盖住相邻两块之间的亚像素接缝 */
+  box-shadow: 1px 0 0 color-mix(in srgb, var(--cyan) 24%, var(--bg-2));
+}
+.pl-chunk[data-state='cut'] {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--cyan) 30%, var(--bg-2));
+}
+.pl-chunk[data-state='old'] {
+  border-radius: 5px;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-chunk[data-state='new'] {
+  border-radius: 5px;
+  background: var(--primary);
+  box-shadow: 0 0 14px var(--primary-glow);
+  z-index: 2;
+}
+.pl-chunk__size {
+  margin-bottom: 4px;
+  color: var(--on-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pl-ghost {
+  border-radius: 5px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 70%, transparent);
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+.pl-ghost[data-on='1'] {
+  opacity: 1;
+}
+
+.pl-dirty {
+  background: var(--yellow);
+  border-radius: 2px;
+  z-index: 3;
+  pointer-events: none;
+  transition:
+    left var(--move),
+    top var(--move),
+    width var(--move),
+    height var(--move),
+    opacity 0.4s;
+}
+.pl-dirty[data-mode='fill'] {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+.pl-dirty[data-fade='1'] {
+  opacity: 0;
+}
+.pl-dirty-tip {
+  transform: translateX(-30%);
+  color: var(--yellow);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+.pl-dirty-tip[data-on='1'] {
+  opacity: 1;
+}
+
+/* 块下方的哈希与查表结果 */
+.pl-meta {
+  top: 0;
+  height: 0;
+}
+.pl-meta > span {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  opacity: 0;
+  transition:
+    opacity 0.3s,
+    color 0.3s;
+}
+.pl-meta > span[data-on='1'] {
+  opacity: 1;
+}
+.pl-hash {
+  color: var(--text-1);
+  font-size: 11.5px;
+}
+.pl-hash[data-new='1'] {
+  color: var(--primary-2);
+}
+.pl-status {
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.pl-status[data-new='1'] {
+  color: var(--primary-2);
+  font-weight: 700;
+}
+
+.pl-note,
+.pl-tally {
+  display: flex;
+  gap: 22px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.pl-note[data-on='1'],
+.pl-tally[data-on='1'] {
+  opacity: 1;
+}
+.pl-note b,
+.pl-tally b {
+  color: var(--text-0);
+  font-weight: 700;
+}
+.pl-note__dim {
+  color: var(--text-2);
+}
+.pl-tally span[data-new='1'] b {
+  color: var(--primary-2);
+}
+.pl-tally__late {
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.pl-tally__late[data-on='1'] {
+  opacity: 1;
+}
+
+/* 段文件 */
+.pl-seg {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  transition: border-color 0.3s;
+}
+.pl-seg[data-on='1'] {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--line));
+}
+.pl-segblk {
+  border-radius: 4px;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.pl-ptr {
+  width: 2px;
+  margin-left: 2px;
+  background: var(--text-2);
+  transition:
+    left var(--move),
+    background 0.3s;
+}
+.pl-ptr[data-on='1'] {
+  background: var(--primary);
+}
+.pl-ptr span {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pl-ptr[data-on='1'] span {
+  color: var(--primary-2);
+}
+
+/* 事务日志（在画布之外，正常文档流） */
+.pl-walwrap {
+  margin-top: 16px;
+}
+.pl-walwrap .pl-cap {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-bottom: 8px;
+  white-space: normal;
+}
+.pl-wal {
+  min-height: 82px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow: hidden;
+}
+.pl-wal__line {
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-wal__line b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.pl-wal__line[data-fresh='1'] {
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.35s,
+    transform 0.35s var(--ease-out);
+}
+.pl-wal__line[data-fresh='1'][data-on='1'] {
+  opacity: 1;
+  transform: none;
+  color: var(--text-0);
+}
+.pl-wal__line[data-fresh='1'] b {
+  color: var(--primary);
+}
+
+/* 画布较窄时块也窄：逐块的细节文字只在放得下时出现，总数始终在小结那一行里 */
+@media (max-width: 1499px) {
+  .pl-wide,
+  .pl-chunk__size {
+    display: none;
+  }
+}

@@ -1,0 +1,171 @@
+.pg-ops__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+}
+.pg-ops__total {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-ops__filters {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.4fr);
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.pg-ops__actors {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--violet) 5%, transparent);
+}
+.pg-ops__actor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pg-ops__actor .btn {
+  margin-left: auto;
+}
+.pg-ops__actor.is-active .chip {
+  box-shadow: 0 0 0 1px currentColor;
+}
+.pg-ops__frozen {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--red);
+  font-weight: 600;
+}
+
+.pg-ops__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+.pg-ops__row {
+  display: grid;
+  grid-template-columns: 44px 62px minmax(96px, auto) 62px minmax(0, 1fr);
+  grid-template-areas:
+    'seq time who kind path'
+    '. . nums nums nums';
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pg-ops__row:hover {
+  background: var(--bg-2);
+}
+.pg-ops__row:focus-visible {
+  outline-offset: -2px;
+}
+.pg-ops__row.is-future {
+  opacity: 0.36;
+}
+.pg-ops__row.is-cursor {
+  box-shadow: inset 0 2px 0 var(--primary);
+}
+.pg-ops__row[data-flag='suspicious'] {
+  background: var(--red-soft);
+}
+.pg-ops__row[data-flag='denied'] {
+  background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--red) 9%, transparent) 6px 12px);
+}
+.pg-ops__seq {
+  grid-area: seq;
+  font-family: var(--font-mono);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.pg-ops__time {
+  grid-area: time;
+  font-family: var(--font-mono);
+  color: var(--text-2);
+  font-size: 11px;
+}
+.pg-ops__who {
+  grid-area: who;
+  white-space: nowrap;
+}
+.pg-ops__row .kind {
+  grid-area: kind;
+  min-width: 0;
+}
+.pg-ops__pathcell {
+  grid-area: path;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 路径太长时从左边截断，留下文件名：容器按从右到左排，内容用 <bdi> 隔离成从左到右 */
+  direction: rtl;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-0);
+}
+/* 不是路径的内容（undo 的对象、标签名）：正常地从右边截断 */
+.pg-ops__pathcell[data-plain='1'] {
+  direction: ltr;
+}
+.pg-ops__nums {
+  grid-area: nums;
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pg-ops__nums:empty {
+  display: none;
+}
+.pg-ops__hot {
+  color: var(--red);
+  font-weight: 600;
+}
+.pg-ops__tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 10.5px;
+  line-height: 15px;
+}
+.pg-ops__tag[data-t='suspicious'] {
+  background: var(--red);
+  color: #fff;
+}
+.pg-ops__tag[data-t='denied'] {
+  border: 1px solid var(--red);
+  color: var(--red);
+}
+@media (max-width: 1500px) {
+  .pg-ops__row {
+    grid-template-columns: 40px minmax(84px, auto) 58px minmax(0, 1fr);
+    grid-template-areas:
+      'seq who kind path'
+      '. nums nums nums';
+    column-gap: 6px;
+  }
+  .pg-ops__time {
+    display: none;
+  }
+}
+.pg-ops__more {
+  padding: 8px 12px;
+  color: var(--text-2);
+  font-size: 12px;
+}

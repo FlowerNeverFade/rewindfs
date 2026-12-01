@@ -1,0 +1,242 @@
+/* Guardian 计分规则（实验台下面） */
+.gr {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: clamp(20px, 2.6vw, 44px);
+  margin-top: clamp(20px, 2.2vw, 34px);
+  align-items: start;
+}
+.gr__title {
+  margin: 0 0 8px;
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-0);
+}
+.gr__lead {
+  max-width: 68ch;
+  margin: 0 0 16px;
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+  color: var(--text-1);
+}
+.gr__lead b {
+  color: var(--text-0);
+  font-weight: 600;
+}
+
+.gr__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+.gr__table thead th {
+  padding: 0 14px 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  text-align: left;
+  white-space: nowrap;
+}
+.gr__table tbody th,
+.gr__table tbody td {
+  padding: 11px 14px 11px 0;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: baseline;
+  line-height: 1.65;
+}
+.gr__table tbody th {
+  width: 12.5em;
+  font-weight: 600;
+  color: var(--text-0);
+  text-align: left;
+}
+.gr__table tbody td {
+  color: var(--text-1);
+}
+/* 分值：数字 + 一道同色细条，一眼看出谁重谁轻 */
+.gr__table .gr__num {
+  width: 132px;
+  padding-right: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+.gr__table td.gr__num b {
+  display: inline-block;
+  min-width: 2.2em;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-0);
+}
+.gr__bar {
+  display: inline-block;
+  width: 72px;
+  height: 6px;
+  margin-right: 10px;
+  vertical-align: middle;
+  text-align: left;
+}
+.gr__bar i {
+  display: block;
+  height: 100%;
+  min-width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--red);
+}
+.gr__mock {
+  margin: 12px 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+  color: var(--yellow);
+}
+
+.gr__side {
+  display: grid;
+  gap: 14px;
+}
+.gr__trip,
+.gr__skip {
+  padding: 16px 18px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+}
+.gr__trip {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
+  background: color-mix(in srgb, var(--red) 6%, var(--bg-0));
+}
+.gr__side h5 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-0);
+}
+.gr__trip h5 svg {
+  color: var(--red);
+}
+.gr__side p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+  color: var(--text-1);
+}
+.gr__side p b {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.gr__side .gr__then {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--fs-xs);
+  line-height: 1.8;
+}
+.gr__skip ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+  color: var(--text-1);
+}
+.gr__skip li {
+  position: relative;
+  padding-left: 14px;
+}
+.gr__skip li::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 0.78em;
+  width: 6px;
+  height: 1px;
+  background: var(--text-2);
+}
+
+/* 已知的盲区：横跨两栏的一条，四项并排 */
+.gr__blind {
+  grid-column: 1 / -1;
+  padding: 16px 18px 18px;
+  border-radius: var(--r);
+  border: 1px solid color-mix(in srgb, var(--yellow) 40%, var(--line));
+  background: color-mix(in srgb, var(--yellow) 4%, var(--bg-0));
+}
+.gr__blind h5 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-0);
+}
+.gr__blind h5 svg {
+  color: var(--yellow);
+}
+.gr__blind ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 14px clamp(18px, 2.2vw, 36px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+  line-height: 1.75;
+  color: var(--text-1);
+}
+.gr__blind li b {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-0);
+}
+.gr__blind p {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+  max-width: 96ch;
+  font-size: var(--fs-xs);
+  line-height: 1.8;
+  color: var(--text-1);
+}
+
+@media (max-width: 1100px) {
+  .gr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .gr__table thead {
+    display: none;
+  }
+  .gr__table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .gr__table tbody th,
+  .gr__table tbody td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .gr__table tbody td:not(.gr__num) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .gr__table .gr__num {
+    width: auto;
+  }
+  .gr__bar {
+    display: none;
+  }
+}
