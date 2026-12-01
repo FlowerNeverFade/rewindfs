@@ -229,12 +229,14 @@ def build(s, results_dir):
                 by = {(e["mode"], e["round"]): e for e in first}
                 prev = [by.get((e["mode"], e["round"] - 1)) or {} for e in fbad]
                 killed = sum(1 for p_ in prev if (p_.get("load") or {}).get("ops") is None)
-                ex = next(((e, p_) for e, p_ in zip(fbad, prev) if (p_.get("verify") or {}).get("head_seq") == e["verify"].get("head_seq")), (fbad[0], prev[0]))
-                smp = ((ex[0]["verify"].get("check") or {}).get("violation_samples") or [{}])[0]
+                # 最直接的证据：上一回合核对通过、其间文件系统没有提交任何事务（事务序号不变），这一回合却核对失败
+                same = [(e, p_) for e, p_ in zip(fbad, prev) if (p_.get("verify") or {}).get("ok") and (p_.get("verify") or {}).get("head_seq") == e["verify"].get("head_seq")]
                 r.p(f"**评测工具自己出过的一次错，如实记在这里。** 本版（M2.5）第一次运行这项测试时，有 {len(fbad)} 轮核对失败。排查的结论是负载生成器的缺陷，而不是文件系统丢了数据："
                     f"这 {len(fbad)} 轮无一例外都紧跟在“负载进程没有自己停下、被脚本超时杀掉”的回合之后（{killed} / {len(fbad)}）；"
-                    f"其中一轮里文件系统的事务序号从头到尾没有动过（@{ex[0]['verify'].get('head_seq')}），负载的日志里却把同一个文件“确认”到了第 {n(smp.get('last_acknowledged_version'))} 版"
-                    "（正常只有一两百版）；其余几轮里“丢失”的文件都集中在一两个线程名下——这些写入不可能经过了被测文件系统。原因是：守护进程被杀、挂载点被卸载之后，按**路径**访问文件的负载进程并不会出错，它落到了挂载点底下的那个普通目录里，在那里继续写、"
+                    + (f"其中 {len(same)} 轮更直接：上一回合挂载后的核对全部通过，此后文件系统一个事务都没有提交（事务序号没有变，例如 @{same[0][0]['verify'].get('head_seq')}），"
+                       f"下一回合再核对时却有 {((same[0][0]['verify'].get('check') or {}).get('violations'))} 个已确认的文件对不上。同一个文件系统状态，前一次核对通过、后一次不通过，"
+                       "中间变了的只有负载自己记的确认日志——那些“已确认”不可能来自被测文件系统。" if same else "")
+                    + "原因是：守护进程被杀、挂载点被卸载之后，按**路径**访问文件的负载进程并不会出错，它落到了挂载点底下的那个普通目录里，在那里继续写、"
                     "继续 fsync、继续记“已确认”。修正之后，负载只在启动时按路径打开一次自己的目录，此后一律相对于那个目录描述符操作（`openat` / `renameat` / `unlinkat`）："
                     "文件系统一断开，每个操作都得到 `ENOTCONN`，负载随即停下；评测脚本等负载就绪才开始倒计时，并在每次挂载前检查挂载点底下是空的。"
                     f"上表是修正之后整项重跑的结果（负载被脚本超时杀掉的回合 {tot.get('loads_killed_by_harness', '?')} 个，挂载点底下出现过文件的回合 {tot.get('rounds_with_files_under_mountpoint', '?')} 个）；"
@@ -515,7 +517,10 @@ def build(s, results_dir):
             keys = [("seqwrite_mib_per_sec", "1 GiB 顺序写（MiB/s）"), ("meta_create_ops_per_sec", "创建 4 KiB 文件（次/秒）"), ("meta_rename_ops_per_sec", "rename（次/秒）"), ("meta_unlink_ops_per_sec", "unlink（次/秒）")]
             rows = [[name, n(c[k]["off"]), n(c[k]["freeze"]), f"{(c[k].get('freeze_over_off', 0) - 1) * 100:+.1f}%"] for k, name in keys if k in c]
             r.p("### 开着它要付出多少", table(["负载", "Guardian 关闭", "Guardian 开启", "差异"], rows),
-                f"各 {c.get('n', '?')} 次交替测量的中位数。差异在测量噪声之内：Guardian 用到的信号（写入内容的熵、与上一版本的共享率、文件头类型）都是提交路径上本来就要算的。")
+                f"各 {c.get('n', '?')} 次交替测量的中位数。"
+                + (lambda ds: f"连同表里没有列出的几项元数据操作，{len(ds)} 项的差异在 {min(ds):+.1f}% 到 {max(ds):+.1f}% 之间，有快有慢，是测量噪声："
+                   if ds else "差异在测量噪声之内：")([(v["freeze_over_off"] - 1) * 100 for v in c.values() if isinstance(v, dict) and v.get("freeze_over_off")])
+                + "Guardian 用到的信号（写入内容的熵、与上一版本的共享率、文件头类型）都是提交路径上本来就要算的。")
 
     # ── 7 缺陷 ──
     r.p("## 7. 评测与使用中发现、并已修复的缺陷",
@@ -531,6 +536,8 @@ def build(s, results_dir):
             ["6", "整个守护进程跑在很低的 CPU 频率上：单路冷读每个数据块的耗时是微基准的三倍，线程数从 8 降到 2 反而快一倍", "复核性能数据时逐段计时；线程数与绑核的对照实验",
              "FUSE 请求被轮流派给各个线程，每个线程的利用率都很低，按负载调频的内核不给升频", "M2.5"],
         ]),
+        "评测开始之前，内核自己的测试也抓到过问题，不在上表里：掉电注入测试发现恢复时可能采用一个还没有写完检查点的日志纪元（修正为只采用有检查点的纪元，M2）；"
+        "真实工具负载暴露出 Guardian 把“新写出的高熵文件随后被删除”误配成“替换并删除”（M2、M2.1 两次收紧配对条件）。",
         "缺陷 #5 值得多说一句：去重、垃圾回收、保守的崩溃恢复——三个各自正确的机制，在读锁与写锁之间的缝隙里组合出了错误。内核自己的测试是单线程的，“准备”和“提交”在同一次调用里完成，"
         "原理上测不到；它是被一个独立设计的、把“并发回收”当作随机维度的崩溃测试抓到的。修复之后的不变式是“已提交的版本只引用仓库里确实存在的块”，由提交时的复查保证。")
 
