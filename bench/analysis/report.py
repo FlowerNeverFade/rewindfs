@@ -90,6 +90,22 @@ def multi_alert_text(g, results_dir):
     return text + "\n"
 
 
+def weak_signature_text(g):
+    """Guardian 一节里关于“弱特征”盲区的一段：随机内容恰好像一个压缩格式时不计分。"""
+    w = g.get("weak_signature")
+    if not w:
+        return ""
+    kinds = w.get("unflagged_kinds") or {}
+    names = {"zlib-header": "zlib 头", "mp3-frame-sync": "MP3 帧同步", "other": "其它"}
+    detail = "、".join(f"{names.get(k, k)} {v} 个" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
+    return ("\n- **“合法的文件头”这条放行规则有一个量得出来的盲区**：格式是看文件头认的，而 zlib 流和不带标签的 MP3 只有两个字节的特征——"
+            f"纯随机的内容有约 {w['theoretical_probability'] * 100:.2f}% 的概率恰好以它们开头，这一次改写就被当成“写入了一个压缩文件”而不计分。"
+            f"专项检查：把 {n(w['files'])} 个文本文件逐个覆写成随机字节，{n(w['unflagged'])} 次改写没有被标记（{detail}），"
+            + ("与按开头两个字节预测的是同一批文件。" if w.get("unflagged_equals_predicted") else f"按开头两个字节预测的是 {w['predicted_from_first_two_bytes']} 个。")
+            + "后果是冻结偶尔推迟一个文件（宣传片的一次录制里正好碰上：第 5 个文件没有计分，在第 6 个文件处冻结），数据不受影响——回滚按作业撤销，没计分的那次改写同样被撤掉。"
+            "对只有两个字节特征的格式不再放行可以消除这个盲区，代价是原地重写这两种文件的正常程序会被计分；这个取舍留作后续工作。")
+
+
 def conclusions(s):
     """第 0 节的要点（README 里的摘要用的是同一份）。"""
     r = R(s, "")
@@ -482,7 +498,8 @@ def build(s, results_dir):
                 f"- **检测不到的情形**：{'、'.join(f['what'] for f in d['forms'] if f['detected'] == 0) or '（本轮没有）'}。检测以 10 秒的滑动窗口为单位，改得比窗口还慢就积累不起评分。"
                 "这时没有告警，但数据并没有丢：表中最后一列是用 `restore` 恢复到试验开始前之后的结果。\n"
                 "- 另外两类已知的绕过办法没有放进表里，因为它们是设计上明确放过的：给高熵内容加上一个合法的文件头（压缩包、图片本来就是高熵的，不这样放过就会误报所有压缩操作），"
-                "以及把内容编码成低熵的文本。这是基于统计特征的检测共有的局限；Guardian 的作用是把损失限制在最初几个文件之内，“不丢数据”的保证来自版本历史本身。")
+                "以及把内容编码成低熵的文本。这是基于统计特征的检测共有的局限；Guardian 的作用是把损失限制在最初几个文件之内，“不丢数据”的保证来自版本历史本身。"
+                + weak_signature_text(g))
         if g.get("benign"):
             b = g["benign"]
             rows = [[w["what"] or w["workload"], n(w["ops"]), "**误报**" + (f"（第 {w['alert_files']} 个文件处冻结）" if w.get("alert_files") else "") if w["false_alarm"] else "未告警",

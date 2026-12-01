@@ -206,7 +206,7 @@ def main():
     extra = {}
     for name, fn in (("correctness", sections.correctness), ("coretest", sections.coretest), ("crash", sections.crash),
                      ("realworld", sections.realworld), ("space", sections.space), ("timetravel", sections.timetravel),
-                     ("guardian", sections.guardian), ("threads", sections.threads), ("micro", sections.micro)):
+                     ("guardian", sections.guardian), ("threads", sections.threads), ("selfcheck", sections.selfcheck), ("micro", sections.micro)):
         sec = fn(raw)
         if sec is not None:
             extra[name] = sec

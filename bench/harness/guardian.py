@@ -19,6 +19,7 @@ import argparse
 import glob
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -280,6 +281,81 @@ def multi(sink, args):
         rm_rf(ref)
 
 
+def weak_kind(head):
+    """与内核的文件头识别一致的两个“弱特征”：只看开头两个字节就认定格式的那两种。"""
+    if len(head) >= 2:
+        if head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and head[1] != 0xFF:
+            return "mp3-frame-sync"
+        if head[0] & 0x0F == 8 and head[0] >> 4 <= 7 and ((head[0] << 8) | head[1]) % 31 == 0:
+            return "zlib-header"
+    return None
+
+
+def weak(sink, args):
+    """专项检查：随机内容恰好“长得像”一个压缩格式时，Guardian 不计分 —— 这个盲区有多大。
+
+    Guardian 不给“写入的是合法压缩 / 多媒体格式”的改写计分（否则所有压缩操作都会误报），而格式是看文件头认的。
+    大多数格式的文件头有 3 个字节以上，随机内容撞上的概率可以忽略；但 zlib 流和不带标签的 MP3 只有两个字节的特征，
+    随机内容有大约 0.15% 的概率恰好以它们开头。本检查把 N 个文本文件逐个整体覆写成随机字节（Guardian 设为只告警、
+    不冻结，所以全部都会被改写），然后数一数有多少次改写没有被标记为可疑，并逐个看它们的开头两个字节。
+    """
+    n = args.weak_files
+    t = Target("rewind-tmpfs")
+    t.extra_flags = ["--guard", "alert"]
+    saved = REWIND_FLAGS[:]
+    REWIND_FLAGS[:] = []
+    try:
+        t.setup(fresh=True)
+        d = t.mnt + "/weak"
+        os.makedirs(d)
+        text = ("the quick brown fox jumps over the lazy dog 0123456789\n" * 80).encode()[:4096]
+        for i in range(n):
+            with open(f"{d}/f{i:05d}.txt", "wb") as f:
+                f.write(text)
+        sh(["sync", "-f", d])
+        seq0 = t.api("info")[0]["head_seq"]
+        rng = random.Random(args.weak_seed)
+        heads = {}
+        t0 = time.time()
+        for i in range(n):
+            data = rng.randbytes(4096)
+            heads[f"/weak/f{i:05d}.txt"] = data[:2]
+            with open(f"{d}/f{i:05d}.txt", "wb") as f:      # 整体覆写：一次提交
+                f.write(data)
+        secs = time.time() - t0
+        t.api("daemon.flush", check=False)
+        writes, before = [], None
+        while True:
+            params = {"limit": 5000, "after_seq": seq0, "kinds": ["write"], "path": "/weak"}
+            if before is not None:
+                params["before_seq"] = before
+            ops = t.api("log", params)[0].get("ops") or []
+            if not ops:
+                break
+            writes.extend(ops)
+            before = min(o["seq"] for o in ops)
+        unflagged = [o for o in writes if "suspicious" not in (o.get("flags") or [])]
+        expected = [p for p, h in heads.items() if weak_kind(h)]
+        got = sorted(o["path"] for o in unflagged)
+        kinds = {}
+        for p in got:
+            k = weak_kind(heads.get(p, b"")) or "other"
+            kinds[k] = kinds.get(k, 0) + 1
+        row = dict(test="weak-signature", files=n, seed=args.weak_seed, secs=secs, writes_logged=len(writes), unflagged=len(unflagged), unflagged_kinds=kinds,
+                   predicted_from_first_two_bytes=len(expected), unflagged_equals_predicted=(got == sorted(expected)),
+                   unflagged_samples=[{"path": p, "first_two_bytes": heads.get(p, b"").hex(), "kind": weak_kind(heads.get(p, b""))} for p in got[:12]],
+                   theoretical_probability=31 / 65536 + sum(1 for a in range(8, 128, 16) for b in range(256) if ((a << 8) | b) % 31 == 0) / 65536)
+        sink.put(**row, **t.describe())
+        log(f"weak-signature: {n} files overwritten with random bytes, {len(writes)} writes logged, {len(unflagged)} not flagged {kinds};"
+            f" predicted from the first two bytes: {len(expected)}; same set: {row['unflagged_equals_predicted']}")
+    finally:
+        REWIND_FLAGS[:] = saved
+        try:
+            t.destroy()
+        except Exception as e:  # noqa
+            log("destroy:", e)
+
+
 # ── 良性负载 ──
 
 def b_gzip(t, d, ctx):
@@ -437,7 +513,9 @@ def cost(sink, args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", default="detect,multi,benign,cost")
+    ap.add_argument("--only", default="detect,multi,weak,benign,cost")
+    ap.add_argument("--weak-files", type=int, default=8000, help="弱特征检查里被覆写的文件数")
+    ap.add_argument("--weak-seed", type=int, default=20261202)
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--files", type=int, default=240)
     ap.add_argument("--forms", default="")
@@ -450,7 +528,7 @@ def main():
     sink = Sink(args.out, fresh=args.fresh)
     sink.put(test="_meta", machine=machine_info(), args=vars(args), forms=[dict(name=n, **{k: v for k, v in c.items()}) for n, c in FORMS])
     for part in args.only.split(","):
-        {"detect": detect, "multi": multi, "benign": benign, "cost": cost}[part](sink, args)
+        {"detect": detect, "multi": multi, "weak": weak, "benign": benign, "cost": cost}[part](sink, args)
     sink.close()
     log("done ->", sink.path)
 

@@ -420,6 +420,17 @@ def guardian(raw):
             "recovery_errors": sum(len(r.get("recovery_errors") or []) for r in mu),
             "max_files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in mu),
         }
+    wk = [r for r in rows if r.get("test") == "weak-signature"]
+    if wk:
+        w = wk[-1]
+        out["weak_signature"] = {
+            "_doc": "专项检查：把 files 个文本文件逐个整体覆写成随机字节（Guardian 只告警、不冻结），统计没有被标记为可疑的改写。"
+                    "predicted_from_first_two_bytes = 按“开头两个字节像 zlib 头或 MP3 帧同步”预测的个数；unflagged_equals_predicted = 实际没被标记的与预测的是否是同一批文件。",
+            "files": w["files"], "writes_logged": w["writes_logged"], "unflagged": w["unflagged"], "unflagged_kinds": w["unflagged_kinds"],
+            "predicted_from_first_two_bytes": w["predicted_from_first_two_bytes"], "unflagged_equals_predicted": w["unflagged_equals_predicted"],
+            "unflagged_fraction": r4(w["unflagged"] / w["files"]) if w["files"] else None, "theoretical_probability": r4(w["theoretical_probability"]),
+            "samples": w.get("unflagged_samples"),
+        }
     if ben:
         out["benign"] = {
             "workloads": [{"workload": r["workload"], "what": r.get("what"), "ops": r.get("ops"), "secs": r4(r.get("total_secs")), "false_alarm": r["false_alarm"],
@@ -543,6 +554,26 @@ def threads(raw):
     }
 
 
+# ───────────────────────────── 评测工具自检 ─────────────────────────────
+
+def selfcheck(raw):
+    rows = load(raw, "selfcheck")
+    dp = [r for r in rows if r.get("test") == "difftest-passthru"]
+    di = [r for r in rows if r.get("test") == "difftest-defect-injection"]
+    if not dp and not di:
+        return None
+    return {
+        "_version": version_of(rows),
+        "_doc": "评测工具自己的检查。passthru = 差分测试器对着“什么都不做的透传文件系统”跑：它与 tmpfs 应当零差异，有差异就是测试器自己的问题；"
+                "defect_injection = 故意让被测对象带一个已知的缺陷（不让内核检查权限位），测试器必须把它找出来。",
+        "passthru_runs": len(dp), "passthru_runs_passed": sum(1 for r in dp if r.get("pass")),
+        "passthru_operations": sum(r.get("ops_executed") or 0 for r in dp),
+        "defect_injection_runs": len(di), "defect_injection_detected": sum(1 for r in di if r.get("detected")),
+        "defect_injection_ops_until_detected": stat([r.get("ops_until_detected") for r in di]),
+        "defects_injected": sorted({r.get("defect") for r in di if r.get("defect")}),
+    }
+
+
 # ───────────────────────────── 微基准 ─────────────────────────────
 
 def micro(raw):
@@ -583,8 +614,21 @@ def headline(s):
         put("guardian_false_alarms", len(b["false_alarms"]), f"of {b['total']} benign workloads", "guardian.benign.false_alarms")
     sp = ((s.get("space") or {}).get("live") or {}).get("linux")
     if sp:
-        put("linux5_overall_ratio", sp["final"]["overall_ratio"], "×", "space.live.linux.final.overall_ratio", "Linux 6.6.1–6.6.5 五个版本的源码树整棵覆盖写入")
+        put("linux5_overall_ratio", sp["final"]["overall_ratio"], "×", "space.live.linux.final.overall_ratio",
+            "Linux 6.6.1–6.6.5 五个版本的源码树整棵覆盖写入；分母只算压缩后的数据块，连同日志与索引的口径见 linux5_store_over_source")
         put("linux5_dedup_ratio", sp["final"]["dedup_ratio"], "×", "space.live.linux.final.dedup_ratio")
+        put("linux5_store_over_source", sp["final"].get("store_over_source"), "fraction", "space.live.linux.final.store_over_source",
+            "数据目录的全部占用（数据块 + 日志 + 索引）÷ 写入的源数据")
+    rw = (s.get("realworld") or {}).get("ratios") or {}
+    for w_ in ("cargo", "git", "untar", "sqlite", "cp"):
+        if w_ in rw:
+            put(f"realworld_{w_}_vs_native", rw[w_].get("rewind_over_native"), "×", f"realworld.ratios.{w_}.rewind_over_native", "墙上时间 ÷ 原生内存盘")
+            put(f"realworld_{w_}_vs_passthru", rw[w_].get("rewind_over_passthru"), "×", f"realworld.ratios.{w_}.rewind_over_passthru", "墙上时间 ÷ 什么都不做的 FUSE 透传文件系统")
+    hint = (((s.get("threads") or {}).get("findings") or {}).get("rewind") or {}).get("hint") or {}
+    for k_, name in (("seqread_1", "freq_hint_single_read"), ("randwrite_1", "freq_hint_sync_write"), ("randread_par", "freq_hint_parallel_read")):
+        if k_ in hint:
+            put(f"{name}_before", hint[k_]["off"], "MiB/s" if k_.startswith("seq") else "ops/s", f"threads.findings.rewind.hint.{k_}.off", "调度提示关（M2.4 及以前的行为），8 个线程")
+            put(f"{name}_after", hint[k_]["on"], "MiB/s" if k_.startswith("seq") else "ops/s", f"threads.findings.rewind.hint.{k_}.on", "调度提示开（M2.5 起默认），8 个线程")
     c = s.get("correctness") or {}
     if c.get("difftest"):
         put("difftest_operations", c["difftest"]["operations"], "ops", "correctness.difftest.operations")

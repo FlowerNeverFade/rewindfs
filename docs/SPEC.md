@@ -312,7 +312,7 @@ WASM 模式下始终可用；实时模式下默认拒绝（`EPERM`），因为�
 
 ## 5. WebAssembly 接口（浏览器演示）
 
-产物：`web/public/rewind_core.wasm`（由主会话构建后放入；约 300–600 KB）。无 wasm-bindgen，纯 C ABI：
+产物：`web/public/rewind_core.wasm`（由主会话构建后放入；约 0.7 MiB，0 个导入）。无 wasm-bindgen，纯 C ABI：
 
 ```ts
 // 导出函数
@@ -373,7 +373,7 @@ export async function loadRewind(bytes /* ArrayBuffer */) {
 ```
 rewind mount <store> <mountpoint> [选项]      # 挂载（默认转入后台；成功后打印挂载点、仪表盘地址）
     --http <addr>        仪表盘 / API 监听地址（默认 127.0.0.1:0，自动选端口）
-    --threads <n>        FUSE 事件循环线程数（默认 min(核数, 8)）
+    --threads <n>        FUSE 事件循环线程数（默认等于核数，但不少于 2、不多于 8）
     --guard <mode>       off | alert | freeze（默认）| rollback
     --dashboard <file>   仪表盘页面（默认取可执行文件旁的 dashboard.html）
     --commit-idle <ms>   写入停顿多久后自动提交为一个版本（默认 2000）
@@ -429,7 +429,7 @@ rewind dashboard                              # 打印仪表盘地址
   被放慢两三倍。守护进程启动时对自己设置 `uclamp.min = 1024`（`sched_setattr`，Linux 5.3+ 且内核带
   `CONFIG_UCLAMP_TASK`，普通用户可用），此后创建的线程全部继承。内核不支持时自动跳过；不用 `schedutil` 的机器上
   它没有效果也没有坏处。`rewind status --json` 的 `info.freq_hint` 报告 `on` / `off` / `unavailable`。
-- **事件循环线程数**（`--threads`，默认 min(核数, 8)）是并发与单路之间的取舍：线程多，并发负载的吞吐高；
+- **事件循环线程数**（`--threads`，默认等于核数，但不少于 2、不多于 8）是并发与单路之间的取舍：线程多，并发负载的吞吐高；
   单路负载下线程少反而快（请求集中在少数几个线程上，核心更“热”）。默认值偏向并发；以单路读写为主时可以调小。
   量化结果与对照实验见 `bench/REPORT.md` 第 3 节“线程数与 CPU 调频”。让空闲线程不参与轮转需要自己实现事件循环
   （fuser 的线程池是固定的），列为后续工作。
