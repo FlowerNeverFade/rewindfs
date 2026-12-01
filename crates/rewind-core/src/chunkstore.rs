@@ -3,7 +3,10 @@
 //! - 块以 BLAKE3 哈希为“地址”，相同内容永远只存一份 —— 去重是寻址方式的自然结果；
 //! - 落盘形式是**只追加**的段文件（log-structured）：写入永远是顺序 I/O，
 //!   崩溃时最多丢失尾部一条不完整的记录，不会破坏已有数据；
-//! - 每条记录带 CRC32，读出时校验；`fsck` 还会重算 BLAKE3，校验“地址即内容”；
+//! - **损坏不扩散**：段中间某条记录坏了，只损失那一个块 —— 扫描时跳过它、后面的记录照常使用；
+//!   读到坏块时把它从索引里拿掉，相同的内容再次写入就会重新存一份（自愈），而不是被“去重”到坏块上；
+//! - 每条记录带 CRC32，**每次从盘上读出都校验**（校验不过返回 `EIO`，绝不把损坏的数据当作文件内容交出去）；
+//!   `fsck` 还会重算 BLAKE3，校验“地址即内容”；
 //! - 内存里维护 `哈希 → (段号, 偏移, 长度)` 的索引，挂载时由段文件（或其旁路索引）重建；
 //! - 解压后的块放进分片的 CLOCK（二次机会）缓存 —— 就是操作系统课上页面置换的那个 CLOCK。
 //!
@@ -23,6 +26,8 @@ const REC_MAGIC: u8 = 0xC7;
 pub const REC_HEADER: usize = 46;
 const CODEC_RAW: u8 = 0;
 const CODEC_LZ4: u8 = 1;
+/// 任何块都不会超过这个大小（分块参数的上限）；记录头里出现更大的长度，说明记录头坏了。
+const MAX_CHUNK: u32 = 16 << 20;
 const SHARDS: usize = 64;
 const CACHE_SHARDS: usize = 16;
 
@@ -172,15 +177,17 @@ impl ChunkStore {
                 Some(e) => e,
                 None => {
                     let (entries, valid_len) = store.scan_segment(seg, file_len, is_active)?;
-                    if valid_len < file_len {
-                        // 崩溃留下的半条记录：截掉。
-                        store.backend.truncate(&name, valid_len)?;
-                    }
                     if is_active {
+                        if valid_len < file_len {
+                            // 崩溃留下的半条记录：截掉。
+                            store.backend.truncate(&name, valid_len)?;
+                        }
                         let mut w = store.writer.lock().unwrap();
                         w.seg = seg;
                         w.len = valid_len;
                     } else {
+                        // 段是完整落盘之后才封存的，不存在“撕裂的尾部”：扫不通的地方只可能是损坏，
+                        // 原样留着（fsck 会报告），绝不截断。
                         store.write_idx(seg, &entries)?;
                     }
                     entries
@@ -228,8 +235,35 @@ impl ChunkStore {
         self.backend.put(&idx_name(seg), &body)
     }
 
-    /// 顺序扫描一个段文件。`verify` 为真时逐条校验 CRC（用于可能有撕裂写的活动段）。
-    /// 返回 (记录列表, 有效长度)。
+    /// 解析 `pos` 处的记录头。字段不合理（或者记录超出了文件）返回 `None`。
+    fn parse_header(head: &[u8; REC_HEADER], pos: u64, file_len: u64) -> Option<(IdxEntry, u32)> {
+        let codec = head[1];
+        let raw_len = u32::from_le_bytes(head[2..6].try_into().unwrap());
+        let stored_len = u32::from_le_bytes(head[6..10].try_into().unwrap());
+        let crc = u32::from_le_bytes(head[10..14].try_into().unwrap());
+        let sane = head[0] == REC_MAGIC
+            && raw_len <= MAX_CHUNK
+            && match codec {
+                CODEC_RAW => stored_len == raw_len,
+                CODEC_LZ4 => stored_len < raw_len,
+                _ => false,
+            };
+        let off = pos + REC_HEADER as u64;
+        if !sane || off + stored_len as u64 > file_len {
+            return None;
+        }
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&head[14..46]);
+        Some((IdxEntry { hash: Hash(hash), off, stored_len, raw_len, codec }, crc))
+    }
+
+    /// 顺序扫描一个段文件，返回 (可用的记录, 有效长度)。
+    /// `verify` 为真时逐条校验 CRC（用于可能有撕裂写的活动段），校验不过的记录不进索引。
+    ///
+    /// 遇到坏记录（记录头不合理，或者负载的 CRC 对不上）并不立刻认定“后面全是垃圾”：先向后找下一条
+    /// 确实完好的记录（[`ChunkStore::resync`]）。找得到 ⇒ 这是段中间的局部损坏，跳过坏掉的那一段，
+    /// 后面的记录照常使用；找不到 ⇒ 这才是崩溃留下的撕裂尾部，有效长度到此为止。
+    /// 于是一个翻转的比特最多损失它所在的那一个块，而不是它后面的半个段。
     fn scan_segment(&self, seg: u32, file_len: u64, verify: bool) -> Result<(Vec<IdxEntry>, u64)> {
         let name = seg_name(seg);
         let mut entries = Vec::new();
@@ -244,35 +278,68 @@ impl ChunkStore {
         let mut pos = SEG_MAGIC.len() as u64;
         let mut head = [0u8; REC_HEADER];
         let mut payload = Vec::new();
-        loop {
-            if pos + REC_HEADER as u64 > file_len {
-                break;
-            }
-            self.backend.read_at(&name, pos, &mut head)?;
-            if head[0] != REC_MAGIC {
-                break;
-            }
-            let codec = head[1];
-            let raw_len = u32::from_le_bytes(head[2..6].try_into().unwrap());
-            let stored_len = u32::from_le_bytes(head[6..10].try_into().unwrap());
-            let crc = u32::from_le_bytes(head[10..14].try_into().unwrap());
-            let mut hash = [0u8; 32];
-            hash.copy_from_slice(&head[14..46]);
-            let data_off = pos + REC_HEADER as u64;
-            if codec > CODEC_LZ4 || data_off + stored_len as u64 > file_len {
-                break;
-            }
-            if verify {
-                payload.resize(stored_len as usize, 0);
-                self.backend.read_at(&name, data_off, &mut payload)?;
-                if crc32fast::hash(&payload) != crc {
-                    break;
+        while pos < file_len {
+            let mut good = None;
+            if pos + REC_HEADER as u64 <= file_len {
+                self.backend.read_at(&name, pos, &mut head)?;
+                if let Some((e, crc)) = Self::parse_header(&head, pos, file_len) {
+                    let intact = !verify || {
+                        payload.resize(e.stored_len as usize, 0);
+                        self.backend.read_at(&name, e.off, &mut payload)?;
+                        crc32fast::hash(&payload) == crc
+                    };
+                    good = intact.then_some(e);
                 }
             }
-            entries.push(IdxEntry { hash: Hash(hash), off: data_off, stored_len, raw_len, codec });
-            pos = data_off + stored_len as u64;
+            match good {
+                Some(e) => {
+                    pos = e.off + e.stored_len as u64;
+                    entries.push(e);
+                }
+                None => match self.resync(&name, pos + 1, file_len)? {
+                    Some(next) => pos = next,
+                    None => break,
+                },
+            }
         }
         Ok((entries, pos))
+    }
+
+    /// 在段文件里从 `from` 起向后找下一条**完好的**记录，返回它的起始偏移；找不到返回 `None`。
+    ///
+    /// 这里的标准比平时严格：除了记录头合理、CRC 对得上，还要求解码后的内容确实散列到记录头里的哈希。
+    /// 原因是坏掉的那一段里可能有“长得像记录”的字节 —— 比如某个文件的内容恰好是另一个仓库的段文件，
+    /// 甚至是有人故意构造的。只有内容与地址相符的记录才可以进索引，否则就给了别人往仓库里塞假块的机会。
+    fn resync(&self, name: &str, from: u64, file_len: u64) -> Result<Option<u64>> {
+        const WINDOW: usize = 1 << 20;
+        let mut buf = vec![0u8; WINDOW.min(file_len.saturating_sub(from) as usize)];
+        let mut head = [0u8; REC_HEADER];
+        let mut base = from;
+        while base + REC_HEADER as u64 <= file_len {
+            let n = buf.len().min((file_len - base) as usize);
+            self.backend.read_at(name, base, &mut buf[..n])?;
+            // 窗口末尾放不下一个记录头的那几个字节，留给下一个窗口。
+            let usable = if base + n as u64 == file_len { n } else { n - (REC_HEADER - 1) };
+            for i in (0..usable).filter(|&i| buf[i] == REC_MAGIC) {
+                let pos = base + i as u64;
+                if pos + REC_HEADER as u64 > file_len {
+                    break;
+                }
+                self.backend.read_at(name, pos, &mut head)?;
+                let Some((e, crc)) = Self::parse_header(&head, pos, file_len) else { continue };
+                let mut rec = vec![0u8; REC_HEADER + e.stored_len as usize];
+                self.backend.read_at(name, pos, &mut rec)?;
+                if crc32fast::hash(&rec[REC_HEADER..]) != crc {
+                    continue;
+                }
+                let loc = Loc { seg: 0, off: e.off, stored_len: e.stored_len, raw_len: e.raw_len, codec: e.codec };
+                if self.decode(&e.hash, &loc, rec).is_ok_and(|raw| Hash::of(&raw) == e.hash) {
+                    return Ok(Some(pos));
+                }
+            }
+            base += usable as u64;
+        }
+        Ok(None)
     }
 
     pub fn contains(&self, hash: &Hash) -> bool {
@@ -386,18 +453,54 @@ impl ChunkStore {
         Ok(())
     }
 
-    fn read_payload(&self, loc: &Loc) -> Result<Vec<u8>> {
-        let mut payload = vec![0u8; loc.stored_len as usize];
-        self.backend.read_at(&seg_name(loc.seg), loc.off, &mut payload)?;
-        Ok(payload)
+    /// 读出一条完整的记录（记录头 + 负载），不做任何检查。
+    fn read_record(&self, loc: &Loc) -> Result<Vec<u8>> {
+        let mut rec = vec![0u8; REC_HEADER + loc.stored_len as usize];
+        self.backend.read_at(&seg_name(loc.seg), loc.off - REC_HEADER as u64, &mut rec)?;
+        Ok(rec)
     }
 
-    fn decode(&self, hash: &Hash, loc: &Loc, payload: Vec<u8>) -> Result<Vec<u8>> {
+    /// 读出一个块所在的记录并校验：记录头里写的确实是这个块，负载的 CRC32 与写入时一致。
+    /// 返回整条记录（记录头 + 负载）；校验不过返回 `Ok(None)`（读盘本身出错才是 `Err`）。
+    ///
+    /// 磁盘上的数据会悄悄坏掉（位翻转、写到一半的扇区、被别的程序截断）。CRC32 的吞吐以 GB/s 计，
+    /// 而一次未命中缓存的读取本来就要解压、要拷贝，所以这道检查几乎不花钱，却保证了
+    /// “读到的要么是当初写进去的内容，要么是一个明确的错误”。
+    fn read_verified(&self, hash: &Hash, loc: &Loc) -> Result<Option<Vec<u8>>> {
+        let rec = self.read_record(loc)?;
+        let crc = u32::from_le_bytes(rec[10..14].try_into().unwrap());
+        if rec[0] != REC_MAGIC || rec[14..REC_HEADER] != hash.0 || crc32fast::hash(&rec[REC_HEADER..]) != crc {
+            return Ok(None);
+        }
+        Ok(Some(rec))
+    }
+
+    /// 把一个已确认损坏的块从索引里拿掉。
+    ///
+    /// 内容寻址的仓库有一个特有的风险：坏块如果留在索引里，以后任何写入相同内容的文件都会被“去重”到它身上，
+    /// 新写的数据也跟着读不出来。拿掉之后，相同的内容再次写入时会老老实实存一份新的，
+    /// 引用这个哈希的旧版本也随之恢复可读（自愈）。坏掉的记录本身留在段文件里，等段清理回收。
+    fn forget(&self, hash: &Hash, loc: &Loc) {
+        let mut shard = self.index[shard_of(hash)].write().unwrap();
+        if shard.get(hash).is_some_and(|l| l.seg == loc.seg && l.off == loc.off) {
+            shard.remove(hash);
+            self.chunks.fetch_sub(1, Ordering::Relaxed);
+            self.unique_bytes.fetch_sub(loc.raw_len as u64, Ordering::Relaxed);
+            self.stored_bytes.fetch_sub(loc.stored_len as u64 + REC_HEADER as u64, Ordering::Relaxed);
+            self.hist[(loc.raw_len as usize / 4096).min(15)].fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// 把一条记录（记录头 + 负载）解码成块的原始内容。
+    fn decode(&self, hash: &Hash, loc: &Loc, mut rec: Vec<u8>) -> Result<Vec<u8>> {
         let raw = match loc.codec {
-            CODEC_RAW => payload,
-            CODEC_LZ4 => {
-                lz4_flex::block::decompress(&payload, loc.raw_len as usize).map_err(|e| FsError::with(Errno::EIO, format!("chunk {hash:?}: lz4: {e}")))?
+            CODEC_RAW => {
+                // 未压缩：去掉记录头，剩下的就是内容（原地挪动，不另外分配）。
+                rec.drain(..REC_HEADER);
+                rec
             }
+            CODEC_LZ4 => lz4_flex::block::decompress(&rec[REC_HEADER..], loc.raw_len as usize)
+                .map_err(|e| FsError::with(Errno::EIO, format!("chunk {hash:?}: lz4: {e}")))?,
             c => return Err(FsError::with(Errno::EIO, format!("chunk {hash:?}: unknown codec {c}"))),
         };
         if raw.len() != loc.raw_len as usize {
@@ -407,6 +510,7 @@ impl ChunkStore {
     }
 
     /// 读取一个块（解压后的原始内容）。先查缓存，未命中则读盘、校验 CRC、解压。
+    /// 校验不过返回 `EIO`：损坏的块不会进缓存，更不会被当作文件内容返回；同时把它从索引里拿掉（见 [`ChunkStore::forget`]）。
     pub fn get(&self, hash: &Hash) -> Result<Arc<Vec<u8>>> {
         let cs = &self.cache[hash.0[30] as usize % CACHE_SHARDS];
         if let Some(d) = cs.lock().unwrap().get(hash) {
@@ -415,10 +519,17 @@ impl ChunkStore {
         }
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
         let loc = self.locate(hash).ok_or_else(|| FsError::with(Errno::EIO, format!("chunk {hash:?} missing from store")))?;
-        let payload = self.read_payload(&loc)?;
-        // 记录头里存了 CRC，但为了少一次读盘，这里校验的是“解压能否成功 + 长度”；
-        // 对未压缩的块，重新读头校验 CRC 的代价和收益不成比例，交给 fsck。
-        let raw = self.decode(hash, &loc, payload)?;
+        let raw = match self.read_verified(hash, &loc)? {
+            Some(rec) => self.decode(hash, &loc, rec),
+            None => Err(FsError::with(Errno::EIO, format!("chunk {hash:?}: checksum mismatch in {} at offset {}", seg_name(loc.seg), loc.off))),
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.forget(hash, &loc);
+                return Err(e);
+            }
+        };
         let data: Arc<Vec<u8>> = raw.into();
         cs.lock().unwrap().insert(*hash, data.clone());
         Ok(data)
@@ -460,19 +571,11 @@ impl ChunkStore {
         }
         all.sort_by_key(|(_, l)| (l.seg, l.off));
         let mut bad = Vec::new();
-        let mut head = [0u8; REC_HEADER];
         for (hash, loc) in &all {
-            let ok = (|| -> Result<bool> {
-                self.backend.read_at(&seg_name(loc.seg), loc.off - REC_HEADER as u64, &mut head)?;
-                let crc = u32::from_le_bytes(head[10..14].try_into().unwrap());
-                let payload = self.read_payload(loc)?;
-                if crc32fast::hash(&payload) != crc {
-                    return Ok(false);
-                }
-                let raw = self.decode(hash, loc, payload)?;
-                Ok(Hash::of(&raw) == *hash)
-            })()
-            .unwrap_or(false);
+            let ok = match self.read_verified(hash, loc) {
+                Ok(Some(rec)) => self.decode(hash, loc, rec).is_ok_and(|raw| Hash::of(&raw) == *hash),
+                _ => false,
+            };
             if !ok {
                 bad.push(*hash);
             }
@@ -517,15 +620,11 @@ impl ChunkStore {
                 }
                 let mut moved: Vec<(Hash, u64, Loc)> = Vec::new();
                 for (hash, loc) in &live {
-                    let payload = self.read_payload(loc)?;
-                    buf.push(REC_MAGIC);
-                    buf.push(loc.codec);
-                    buf.extend_from_slice(&loc.raw_len.to_le_bytes());
-                    buf.extend_from_slice(&loc.stored_len.to_le_bytes());
-                    buf.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
-                    buf.extend_from_slice(&hash.0);
-                    moved.push((*hash, buf.len() as u64, *loc));
-                    buf.extend_from_slice(&payload);
+                    // 整条记录原样搬运，连同写入时算好的 CRC。如果在这里重算 CRC，
+                    // 一个已经损坏的块就会在新位置上得到一个“合格”的校验值 —— 损坏被洗白了。
+                    let rec = self.read_record(loc)?;
+                    moved.push((*hash, (buf.len() + REC_HEADER) as u64, *loc));
+                    buf.extend_from_slice(&rec);
                 }
                 let base = self.backend.append(&seg_name(w.seg), &buf)?;
                 w.len = base + buf.len() as u64;
@@ -739,5 +838,138 @@ mod tests {
         assert!(c.get(&hot).is_some());
         c.insert(Hash::of(b"new"), vec![0u8; 1000].into());
         assert!(c.get(&hot).is_some(), "referenced entry must get a second chance");
+    }
+
+    /// 不可压缩的随机块（xorshift）。
+    fn random_blob(seed: u64, len: usize) -> Vec<u8> {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            })
+            .collect()
+    }
+
+    /// 翻转段文件里第 `rec` 条记录（每条 `len` 字节的未压缩块）的某个字节。`at` 是记录内的偏移。
+    fn flip(be: &MemBackend, name: &str, len: usize, rec: usize, at: usize) {
+        let mut seg = be.read_all(name).unwrap();
+        seg[SEG_MAGIC.len() + rec * (REC_HEADER + len) + at] ^= 0x10;
+        be.put(name, &seg).unwrap();
+    }
+
+    #[test]
+    fn silent_corruption_is_an_error_not_wrong_data() {
+        let be = Arc::new(MemBackend::new());
+        let s = store(be.clone(), 8192);
+        // 12 个不可压缩的块，每段恰好放 3 个。
+        let blobs: Vec<Vec<u8>> = (0..12u64).map(|i| random_blob(i, 4000)).collect();
+        let hashes: Vec<Hash> = blobs.iter().map(|b| Hash::of(b)).collect();
+        for (h, b) in hashes.iter().zip(&blobs) {
+            assert_eq!(s.put_batch(&[(*h, b)]).unwrap().new_chunks, 1);
+        }
+        drop(s);
+        // 磁盘悄悄坏了两个比特：第 1 段的第 0 条记录（块 0）、第 2 段的第 1 条记录（块 4）的负载。
+        flip(&be, "chunks-000001.seg", 4000, 0, REC_HEADER + 100);
+        flip(&be, "chunks-000002.seg", 4000, 1, REC_HEADER + 2000);
+
+        let s = store(be.clone(), 8192);
+        // fsck 找得出来。
+        assert_eq!(s.verify_all().unwrap(), (12, vec![hashes[0], hashes[4]]));
+        // 段清理把活块搬到新的段里：坏块不能因此得到一个“合格”的校验值。
+        s.gc(&|h| *h != hashes[5], 0.0).unwrap();
+        assert!(!s.contains(&hashes[5]));
+        assert_eq!(s.get(&hashes[4]).unwrap_err().errno, Errno::EIO, "moving a damaged chunk must not launder it");
+        assert_eq!(&*s.get(&hashes[3]).unwrap(), &blobs[3][..]);
+        // 读：坏块是一个明确的错误，别的块不受影响。
+        assert_eq!(s.get(&hashes[0]).unwrap_err().errno, Errno::EIO);
+        for i in [1, 2, 3, 6, 7, 8, 9, 10, 11] {
+            assert_eq!(&*s.get(&hashes[i]).unwrap(), &blobs[i][..], "chunk #{i}");
+        }
+        // 自愈：坏块已经不在索引里，相同的内容再写一次就存下一份新的，而不是被去重到坏块上。
+        assert!(!s.contains(&hashes[0]) && !s.contains(&hashes[4]));
+        assert_eq!(s.put_batch(&[(hashes[0], &blobs[0])]).unwrap().new_chunks, 1);
+        assert_eq!(&*s.get(&hashes[0]).unwrap(), &blobs[0][..]);
+        assert_eq!(s.verify_all().unwrap().1, vec![]);
+        drop(s);
+        // 重新打开之后，认的仍然是那份新的（旧段的旁路索引里还记着坏的那份）。
+        let s = store(be, 8192);
+        assert_eq!(&*s.get(&hashes[0]).unwrap(), &blobs[0][..]);
+    }
+
+    #[test]
+    fn damage_in_the_middle_of_the_active_segment_does_not_spread() {
+        let blobs: Vec<Vec<u8>> = (0..4u64).map(|i| random_blob(100 + i, 3000)).collect();
+        let hashes: Vec<Hash> = blobs.iter().map(|b| Hash::of(b)).collect();
+        // (坏在哪条记录的哪个位置, 重新打开后还应该在的块)
+        for (rec, at, survivors) in [
+            (1, REC_HEADER + 700, vec![0, 2, 3]), // 负载坏了
+            (1, 7, vec![0, 2, 3]),                // 记录头里的长度坏了：下一条记录的位置得重新找
+            (0, 0, vec![1, 2, 3]),                // 第一条记录的 magic 坏了
+            (3, REC_HEADER + 5, vec![0, 1, 2]),   // 最后一条坏了：和“写到一半断电”无法区分，按撕裂尾部截掉
+        ] {
+            let be = Arc::new(MemBackend::new());
+            let s = store(be.clone(), 1 << 30);
+            for (h, b) in hashes.iter().zip(&blobs) {
+                s.put_batch(&[(*h, b)]).unwrap();
+            }
+            drop(s);
+            let name = "chunks-000001.seg";
+            let len = be.len(name).unwrap();
+            flip(&be, name, 3000, rec, at);
+            let s = store(be.clone(), 1 << 30);
+            for i in 0..4 {
+                assert_eq!(s.contains(&hashes[i]), survivors.contains(&i), "record {rec} damaged at {at}: chunk #{i}");
+                if survivors.contains(&i) {
+                    assert_eq!(&*s.get(&hashes[i]).unwrap(), &blobs[i][..]);
+                }
+            }
+            // 只有坏在末尾才截断；坏在中间时文件一个字节都不少。
+            let want = if rec == 3 { len - (REC_HEADER + 3000) as u64 } else { len };
+            assert_eq!(be.len(name).unwrap(), want, "record {rec} damaged at {at}");
+            // 丢掉的那一块重新写入即可恢复，之后还能正常追加和重新打开。
+            assert_eq!(s.put_batch(&[(hashes[rec], &blobs[rec])]).unwrap().new_chunks, 1);
+            drop(s);
+            let s = store(be, 1 << 30);
+            for i in 0..4 {
+                assert_eq!(&*s.get(&hashes[i]).unwrap(), &blobs[i][..]);
+            }
+            assert_eq!(s.verify_all().unwrap().1, vec![]);
+        }
+    }
+
+    #[test]
+    fn record_shaped_bytes_inside_a_damaged_chunk_are_not_trusted() {
+        // 一个块的内容里嵌着一条“记录”：CRC 是对的，但它声称的哈希和内容对不上。
+        let victim = Hash::of(b"the content everyone expects under this address");
+        let forged_payload = random_blob(7, 500);
+        let mut forged = vec![REC_MAGIC, CODEC_RAW];
+        forged.extend_from_slice(&500u32.to_le_bytes());
+        forged.extend_from_slice(&500u32.to_le_bytes());
+        forged.extend_from_slice(&crc32fast::hash(&forged_payload).to_le_bytes());
+        forged.extend_from_slice(&victim.0);
+        forged.extend_from_slice(&forged_payload);
+        let mut carrier = random_blob(8, 1000);
+        carrier.extend_from_slice(&forged);
+        carrier.extend(random_blob(9, 1000));
+        let tail = random_blob(10, 2000);
+
+        let be = Arc::new(MemBackend::new());
+        let s = ChunkStore::open(be.clone(), StoreOptions { compress: false, segment_max: 1 << 30, cache_bytes: 1 << 20 }).unwrap();
+        s.put_batch(&[(Hash::of(&carrier), &carrier)]).unwrap();
+        s.put_batch(&[(Hash::of(&tail), &tail)]).unwrap();
+        drop(s);
+        // 外层那个块坏了（坏在嵌入的“记录”之前），于是扫描要在它的内容里重新找下一条记录。
+        let name = "chunks-000001.seg";
+        let mut seg = be.read_all(name).unwrap();
+        seg[SEG_MAGIC.len() + REC_HEADER + 10] ^= 1;
+        be.put(name, &seg).unwrap();
+
+        let s = ChunkStore::open(be, StoreOptions { compress: false, segment_max: 1 << 30, cache_bytes: 1 << 20 }).unwrap();
+        assert!(!s.contains(&victim), "a record whose content does not hash to its address must never be indexed");
+        assert!(!s.contains(&Hash::of(&carrier)));
+        assert_eq!(&*s.get(&Hash::of(&tail)).unwrap(), &tail[..], "the real record after the damage is found");
     }
 }

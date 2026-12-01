@@ -568,6 +568,27 @@ impl State {
         self.actor(id).map(|a| a.root).unwrap_or(id)
     }
 
+    /// Guardian 的累计范围，由小到大：操作者所在的作业，然后是一层层把它包在里面的作业
+    /// （作业根的父进程所在的作业……直到进程树的顶）。
+    ///
+    /// 例：在交互式 shell 里运行的脚本又用 `setsid` 另起了一个命令 → `[那个命令, 脚本, shell]`。
+    pub fn scopes(&self, id: ActorId) -> Vec<ActorId> {
+        let mut out = Vec::with_capacity(4);
+        let mut cur = id;
+        for _ in 0..8 {
+            let root = self.root_of(cur);
+            if out.contains(&root) {
+                break;
+            }
+            out.push(root);
+            match self.actor(root).and_then(|a| a.parent) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        out
+    }
+
     /// `id` 是否是 `ancestor` 本身或其后代。
     pub fn is_descendant(&self, id: ActorId, ancestor: ActorId) -> bool {
         let mut cur = Some(id);

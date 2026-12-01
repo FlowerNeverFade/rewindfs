@@ -274,6 +274,11 @@ impl RewindFs {
 
     /// 返回 (属性, 属性缓存时间, 目录项缓存时间)。
     fn do_lookup(&self, parent: u64, name: &[u8]) -> Result<(FileAttr, Duration, Duration)> {
+        // 超长的名字不可能存在。像本地文件系统那样回答 ENAMETOOLONG 而不是 ENOENT：
+        // 内核对 unlink / rename / open 都是先 LOOKUP，这里答错，上面的系统调用就跟着报错的错误码。
+        if name.len() > NAME_MAX {
+            return err_of(Errno::ENAMETOOLONG);
+        }
         match self.node(parent)? {
             Node::Live(p) => {
                 if p == ROOT_INO && name == VIRT_NAME {

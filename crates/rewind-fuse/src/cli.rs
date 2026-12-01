@@ -318,18 +318,21 @@ fn print_undo(res: &Value, st: Style, dry: bool) {
     out(&fmt::format_changes(&res["changes"], st, 40));
     let conflicts = res["conflicts"].as_array().cloned().unwrap_or_default();
     if !conflicts.is_empty() {
-        out(&st.yellow(&format!("{} item(s) left alone because someone else changed them later:\n", conflicts.len())));
+        out(&st.yellow(&format!("{} item(s) could not be fully undone because someone else changed them later:\n", conflicts.len())));
         for cf in conflicts.iter().take(20) {
             out(&format!("  ! {}  {}\n", cf["path"].as_str().unwrap_or(""), st.dim(cf["reason"].as_str().unwrap_or(""))));
         }
     }
     let n = res["changes"].as_array().map(|x| x.len()).unwrap_or(0);
+    // 如实区分“撤销了的”和“没能（完全）撤销的”操作。
+    let skipped = res["skipped_ops"].as_u64().unwrap_or(0);
+    let kept = if skipped > 0 { format!(", {skipped} operation(s) kept (see above)") } else { String::new() };
     if dry {
-        out(&st.yellow(&format!("dry run: {} operation(s) by this actor, {n} change(s) would be reverted\n", res["undone_ops"])));
+        out(&st.yellow(&format!("dry run: would undo {} operation(s) by this actor: {n} change(s) reverted{kept}\n", res["undone_ops"])));
     } else if res["seq"].is_null() {
-        out("nothing to undo\n");
+        out(&format!("nothing to undo{kept}\n"));
     } else {
-        out(&st.green(&format!("✔ undid {} operation(s): {n} change(s) reverted as transaction @{}\n", res["undone_ops"], res["seq"])));
+        out(&st.green(&format!("✔ undid {} operation(s): {n} change(s) reverted as transaction @{}{kept}\n", res["undone_ops"], res["seq"])));
     }
 }
 
@@ -478,7 +481,7 @@ pub fn run(c: &Client, a: &Args) -> Result<i32, String> {
     let status = std::process::Command::new(&a.rest[0]).args(&a.rest[1..]).status().map_err(|e| format!("cannot run {}: {e}", a.rest[0]))?;
     let after = c.call("daemon.flush", json!({}))?["head_seq"].as_u64().unwrap_or(before);
     let dry = c.call("undo", json!({"actor": id, "since": before, "dry_run": true}))?;
-    let ops = dry["undone_ops"].as_u64().unwrap_or(0);
+    let ops = dry["undone_ops"].as_u64().unwrap_or(0) + dry["skipped_ops"].as_u64().unwrap_or(0);
     let mut e = std::io::stderr().lock();
     let _ = writeln!(e, "{}", st.dim(&format!("rewind: session «{name}» finished at @{after}: {ops} operation(s)")));
     if ops > 0 {
@@ -501,9 +504,10 @@ pub fn umount(a: &Args) -> Result<(), String> {
         return Err(format!("could not unmount {mp} (is something still using it?)"));
     }
     // 等守护进程收尾（提交、落盘、检查点）并退出：之后数据目录才可以被再次打开。
+    // 以前台模式（-f）被别的程序启动的守护进程，退出后在父进程回收之前是僵尸，/proc/<pid> 还在 —— 僵尸也算退出了。
     if let Some(pid) = daemon_pid {
         for _ in 0..1200 {
-            if !Path::new(&format!("/proc/{pid}")).exists() {
+            if crate::sys::proc_gone(pid as u32) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));

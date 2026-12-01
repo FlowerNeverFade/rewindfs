@@ -24,6 +24,7 @@
 //! | [`timetravel`] | 时刻解析、diff、restore、按操作者 undo |
 //! | [`gc`] | 历史回收、检查点、fsck |
 //! | [`api`] | JSON API（CLI / HTTP / WebAssembly 共用） |
+//! | [`demo`] | 演示用的示例工程（展示网页的初始内容，带一段编辑历史） |
 #![forbid(unsafe_code)]
 
 pub mod api;

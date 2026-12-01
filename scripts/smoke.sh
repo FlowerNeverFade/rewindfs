@@ -96,6 +96,22 @@ AFTER2=$(cd proj && find . -type f | sort | xargs sha256sum | sha256sum)
 check "undo restores the project"       "[ \"\$BEFORE\" = \"\$AFTER2\" ]"
 check "the human's edits are kept"      "[ \$(wc -l < notes.txt) -eq 2 ]"
 
+echo "== undo is honest about what it could not undo (two writers interleaved on one file)"
+echo "base" > inter.txt
+# 会话：整体改写 → 等“人”追加一行 → 再追加一行。
+"$REWIND" run --name interleave -- bash -c '
+  seq 1 2000 > inter.txt
+  until grep -q "human line" inter.txt; do sleep 0.05; done
+  echo "session tail" >> inter.txt' 2>/dev/null &
+until [ "$(wc -l < inter.txt)" -ge 2000 ]; do sleep 0.05; done
+echo "human line" >> inter.txt
+wait
+UNDO_OUT=$("$REWIND" undo --actor interleave --no-color)
+echo "$UNDO_OUT" | tail -3
+check "the session's last edit is undone"      "[ \"\$(tail -1 inter.txt)\" = 'human line' ] && [ \$(wc -l < inter.txt) -eq 2001 ]"
+check "the buried edit is reported, not hidden" "echo \"\$UNDO_OUT\" | grep -q '1 operation(s) kept'"
+rm -f inter.txt
+
 echo "== scenario 3: guardian trips on a bulk high-entropy overwrite, then one-click rollback"
 mkdir -p vault
 for i in $(seq 1 12); do seq $((i * 1000)) $((i * 1000 + 700)) > vault/report-$i.txt; done
@@ -122,6 +138,53 @@ rm -f vault/other.txt
 check "rollback: lost files = 0"        "[ \"\$VAULT\" = \"\$(cd vault && sha256sum * | sha256sum)\" ]"
 "$REWIND" guard release "$ALERT" >/dev/null
 
+fill() { mkdir -p "$1"; for i in $(seq 1 12); do seq $((i * 1000)) $((i * 1000 + 700)) > "$1/doc-$i.txt"; done; sleep 0.5; }
+active_alert() { "$REWIND" guard status --no-color | sed -n 's/.*alert #\([0-9]*\) .*\[ACTIVE\].*/\1/p' | head -1; }
+
+echo "== guardian: one process per file, started as its own session (no single process touches 2 files)"
+fill vault2
+VAULT2=$(cd vault2 && sha256sum * | sha256sum)
+cat > "$W/perfile.sh" <<'EOS'
+n=0
+for f in vault2/*.txt; do
+  head -c 4096 /dev/urandom > "$f" 2>/dev/null || { echo "write refused after $n file(s): $f"; break; }
+  mv "$f" "$f.locked" 2>/dev/null
+  n=$((n+1))
+done
+echo "overwrote $n of 12 files"
+EOS
+setsid -w bash "$W/perfile.sh" > "$W/perfile.out" 2>&1
+grep -E 'refused|overwrote' "$W/perfile.out"
+check "stopped although every file had its own process" "grep -q 'write refused' $W/perfile.out"
+check "…after at most 6 files"                           "[ \$(sed -n 's/^overwrote \([0-9]*\) of 12.*/\1/p' $W/perfile.out) -le 6 ]"
+ALERT2=$(active_alert)
+check "an alert names the script"                        "[ -n \"\$ALERT2\" ]"
+echo "smoke.sh itself is a different job" > vault2/other.txt && rm -f vault2/other.txt
+check "the surrounding shell is not frozen"              "[ ! -e vault2/other.txt ]"
+"$REWIND" guard rollback "$ALERT2" >/dev/null
+check "rollback: contents and names are all back"        "[ \"\$VAULT2\" = \"\$(cd vault2 && sha256sum * | sha256sum)\" ]"
+"$REWIND" guard release "$ALERT2" >/dev/null
+
+if command -v script >/dev/null 2>&1; then
+  echo "== guardian: the same loop typed at an interactive shell (every command is a job of its own)"
+  fill vault3
+  VAULT3=$(cd vault3 && sha256sum * | sha256sum)
+  printf '%s\n' "cd $M" 'for f in vault3/*.txt; do head -c 4096 /dev/urandom > "$f"; done' 'exit' > "$W/typed.txt"
+  LC_ALL=C timeout 60 script -qfc "bash --norc --noprofile -i" /dev/null < "$W/typed.txt" > "$W/typed.out" 2>&1
+  check "the shell is stopped part-way"                  "[ \$(grep -c 'Read-only file system' $W/typed.out) -ge 6 ]"
+  ALERT3=$(active_alert)
+  check "an alert names the shell"                       "[ -n \"\$ALERT3\" ]"
+  "$REWIND" guard rollback "$ALERT3" >/dev/null
+  check "rollback: lost files = 0"                       "[ \"\$VAULT3\" = \"\$(cd vault3 && sha256sum * | sha256sum)\" ]"
+  "$REWIND" guard release "$ALERT3" >/dev/null
+else
+  echo "== (skipped: interactive-shell scenario needs script(1) from util-linux)"
+fi
+
+echo "== error codes"
+LONG=$(printf 'X%.0s' $(seq 1 256))
+check "a 256-byte name is ENAMETOOLONG, not ENOENT"      "LC_ALL=C stat $LONG 2>&1 | grep -q 'File name too long'"
+
 echo "== durability: unmount, fsck, remount"
 "$REWIND" fsck --quick
 cd "$W"
@@ -134,6 +197,16 @@ check "data survives a remount"         "[ \"\$BEFORE\" = \"\$AFTER3\" ]"
 check "history survives a remount"      "[ \"\$SUM1\" = \"\$(sha256sum < $M/.rewind/at/$V1/proj/blob.bin)\" ]"
 (cd "$M" && "$REWIND" status)
 "$REWIND" umount "$M"
+
+echo "== unmounting a foreground daemon whose parent never reaps it"
+# 子 shell 把守护进程放到后台之后 exec 成 sleep：守护进程退出后是一个没人回收的僵尸。
+( "$REWIND" mount "$S" "$M" -f >/dev/null 2>&1 & exec sleep 120 ) &
+HOLDER=$!
+for i in $(seq 1 100); do grep -q " $M fuse" /proc/mounts && break; sleep 0.1; done
+T0=$(date +%s)
+"$REWIND" umount "$M" >/dev/null
+check "umount returns promptly"                         "[ \$(( \$(date +%s) - T0 )) -le 5 ] && ! grep -q ' $M ' /proc/mounts"
+kill "$HOLDER" 2>/dev/null
 echo
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

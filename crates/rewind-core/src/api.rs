@@ -219,7 +219,7 @@ fn actor_json(fs: &Fs, env: &ApiEnv, a: &ActorInfo) -> Value {
     json!({
         "id": a.id, "pid": a.pid, "comm": a.comm, "exe": a.exe, "cmdline": a.cmdline,
         "parent": a.parent, "root": root, "label": a.label, "start_ms": a.start_ms,
-        "frozen": fs.guard.is_frozen(root), "ops": stat.ops, "bytes_written": stat.bytes_written,
+        "frozen": fs.is_frozen(a.id), "ops": stat.ops, "bytes_written": stat.bytes_written,
         "score": round(fs.guard.score_of(root, env.now), 2),
     })
 }
@@ -311,7 +311,7 @@ fn alerts_json(fs: &Fs) -> Value {
 
 fn undo_json(r: &UndoResult) -> Value {
     json!({
-        "seq": r.seq, "undone_ops": r.undone_ops,
+        "seq": r.seq, "undone_ops": r.undone_ops, "skipped_ops": r.skipped_ops,
         "changes": r.changes.iter().map(change_json).collect::<Vec<_>>(),
         "conflicts": r.conflicts.iter().map(|(p, why)| json!({"path": p, "reason": why})).collect::<Vec<_>>(),
     })

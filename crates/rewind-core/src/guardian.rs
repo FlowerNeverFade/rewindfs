@@ -19,6 +19,20 @@
 //! ShieldFS, ACSAC'16）：数据被批量加密时，“熵上升、相似度归零、类型丢失”会同时出现，
 //! 而正常软件很少同时触发三者。
 //!
+//! # 按范围累计（一次批量改写不能靠“拆给许多进程”躲过去）
+//!
+//! 评分的基本单位是**作业**：一条命令连同它派生的全部子进程。但只看作业是不够的 ——
+//! `for f in *; do some-tool "$f"; done` 里每个文件由一个新进程处理，每个作业都只碰了一个文件。
+//! 所以同一个观测值会在一条**范围链**上各记一次：操作者所在的作业、启动这个作业的那个作业……
+//! 一直到进程树的顶（通常是用户的交互式 shell）。判定由小到大逐层进行，最先越过阈值的那一层得到告警：
+//!
+//! - 一个程序自己改写了一大批文件 → 在它自己的作业上触发，熔断的只是这条命令；
+//! - 一个脚本每处理一个文件就启动一个新进程 → 各个小作业都不够格，证据在脚本那一层汇合；
+//! - 直接在命令行里敲的循环 → 在 shell 那一层汇合，熔断的是这个 shell 以及它启动的一切。
+//!
+//! 熔断的总是“刚好把这次批量改写包住”的最小范围。某一层触发之后，这批证据会从更外层的窗口里拿掉，
+//! 同一件事不会把外层也连带判一次。
+//!
 //! # 已知局限（如实说明）
 //!
 //! - 带有合法容器头部（gzip / zip / png …）的高熵内容被视为正常，以避免把“批量压缩”误判；
@@ -136,7 +150,7 @@ pub struct Alert {
     pub id: u32,
     pub time: TimeNs,
     pub kind: AlertKind,
-    /// 被判定的作业根。
+    /// 被判定的范围：一个作业的根（也可能是包着许多小作业的那个 shell / 脚本）。
     pub actor: ActorId,
     pub score: f32,
     pub files: u32,
@@ -152,8 +166,8 @@ pub struct Alert {
 pub struct Observation<'a> {
     pub seq: Seq,
     pub time: TimeNs,
-    /// 作业根。
-    pub root: ActorId,
+    /// 累计范围，由小到大：操作者所在的作业，然后是一层层把它包在里面的作业（见模块文档“按范围累计”）。
+    pub scopes: &'a [ActorId],
     pub kind: OpKind,
     pub ino: Ino,
     /// 所在目录。
@@ -188,6 +202,7 @@ enum Reason {
 }
 
 struct Ev {
+    seq: Seq,
     time: TimeNs,
     ino: Ino,
     score: f32,
@@ -207,8 +222,20 @@ struct Window {
     /// 本轮可疑活动的第一个操作（窗口内的事件会过期，这个值不会，直到活动彻底停下）。
     episode: Option<Seq>,
     mass_alerted_until: TimeNs,
-    /// 用户已放行：不再对该作业告警。
+    /// 用户已放行：不再对该范围（以及它里面的任何作业）告警。
     released: bool,
+}
+
+impl Window {
+    /// 窗口里已经没有任何需要记住的东西（可以整个丢掉）。
+    fn idle(&self, now: TimeNs, horizon: TimeNs) -> bool {
+        !self.released
+            && self.active_alert.is_none()
+            && self.mass_alerted_until <= now
+            && self.events.back().is_none_or(|e| e.time < horizon)
+            && self.deletes.back().is_none_or(|t| *t < horizon)
+            && self.pending.back().is_none_or(|p| p.0 < horizon)
+    }
 }
 
 /// `observe` 的结论。
@@ -220,7 +247,7 @@ pub struct Verdict {
     pub alert: Option<Alert>,
     /// 这是一条新告警（需要写日志）。
     pub new_alert: bool,
-    /// 本次判定导致该作业被熔断。
+    /// 本次判定导致一个范围被熔断（`alert.actor` 就是那个范围）。
     pub froze: bool,
     /// 需要自动回滚（Rollback 模式下的新告警）。
     pub rollback: bool,
@@ -232,15 +259,38 @@ pub struct Guardian {
     alerts: Vec<Alert>,
     frozen: BTreeSet<ActorId>,
     windows: HashMap<ActorId, Window>,
+    /// 窗口数达到这个值时清理一次空闲窗口（每条命令都是一个作业，不清理就会无限增长）。
+    prune_at: usize,
 }
+
+const PRUNE_MIN: usize = 4096;
 
 impl Guardian {
     pub fn new(mode: GuardMode, cfg: GuardConfig) -> Guardian {
-        Guardian { mode, cfg, alerts: Vec::new(), frozen: BTreeSet::new(), windows: HashMap::new() }
+        Guardian { mode, cfg, alerts: Vec::new(), frozen: BTreeSet::new(), windows: HashMap::new(), prune_at: PRUNE_MIN }
     }
 
-    pub fn is_frozen(&self, root: ActorId) -> bool {
-        !self.frozen.is_empty() && self.frozen.contains(&root)
+    /// 这个范围本身是否被熔断（它里面的作业是否受影响，见 [`Guardian::frozen_scope`]）。
+    pub fn is_frozen(&self, scope: ActorId) -> bool {
+        !self.frozen.is_empty() && self.frozen.contains(&scope)
+    }
+    pub fn any_frozen(&self) -> bool {
+        !self.frozen.is_empty()
+    }
+    /// 这条范围链上被熔断的那一层（由小到大的第一个）：链上任何一层被熔断，操作者就不能写。
+    pub fn frozen_scope(&self, scopes: &[ActorId]) -> Option<ActorId> {
+        if self.frozen.is_empty() {
+            return None;
+        }
+        scopes.iter().copied().find(|s| self.frozen.contains(s))
+    }
+    /// 这个范围是否有一条尚未放行的告警。
+    pub fn has_open_alert(&self, scope: ActorId) -> bool {
+        self.windows.get(&scope).is_some_and(|w| w.active_alert.is_some())
+    }
+    /// 当前记着多少个范围的窗口（测试与诊断用）。
+    pub fn tracked_scopes(&self) -> usize {
+        self.windows.len()
     }
     pub fn frozen(&self) -> Vec<ActorId> {
         self.frozen.iter().copied().collect()
@@ -251,11 +301,11 @@ impl Guardian {
     pub fn alert(&self, id: u32) -> Option<&Alert> {
         self.alerts.iter().find(|a| a.id == id)
     }
-    /// 熔断某个作业时对应的告警编号（用于错误信息）。
+    /// 熔断某个范围时对应的告警编号（用于错误信息）。
     pub fn alert_of(&self, root: ActorId) -> Option<u32> {
         self.alerts.iter().rev().find(|a| a.actor == root && a.kind == AlertKind::Ransomware && a.state != AlertState::Released).map(|a| a.id)
     }
-    /// 某个作业当前窗口内的评分（供仪表盘显示）。
+    /// 某个范围当前窗口内的评分（供仪表盘显示）。
     pub fn score_of(&self, root: ActorId, now: TimeNs) -> f32 {
         let horizon = now - self.cfg.window_ms as i64 * NS_PER_MS;
         self.windows.get(&root).map(|w| w.events.iter().filter(|e| e.time >= horizon).map(|e| e.score).sum()).unwrap_or(0.0)
@@ -312,14 +362,69 @@ impl Guardian {
     }
 
     /// 观察一次已提交的操作，更新评分并给出结论。
+    ///
+    /// 同一个观测值在 `o.scopes` 的每一层各记一次，由小到大逐层判定，最先越过阈值的那一层得到告警。
     pub fn observe(&mut self, o: &Observation) -> Verdict {
         let mut verdict = Verdict::default();
-        if self.mode == GuardMode::Off {
+        if self.mode == GuardMode::Off || o.scopes.is_empty() {
             return verdict;
         }
-        let cfg = self.cfg;
         let cipher_like = self.cipher_like(o);
-        let w = self.windows.entry(o.root).or_default();
+        let window = |s: &ActorId| self.windows.get(s);
+        // 用户放行过的范围以及它里面的一切：照常记录，但不再告警。
+        let muted = o.scopes.iter().any(|s| window(s).is_some_and(|w| w.released));
+        // 已有告警在处理中的范围：后续活动都记在那条告警上，既不在它里面另起告警，也不再向更大的范围累计。
+        let levels = match o.scopes.iter().position(|s| window(s).is_some_and(|w| w.active_alert.is_some())) {
+            Some(i) => i..i + 1,
+            None => 0..o.scopes.len(),
+        };
+        for level in levels {
+            let scope = o.scopes[level];
+            let step = self.observe_in(scope, o, cipher_like, muted);
+            verdict.suspicious |= step.suspicious;
+            if step.alert.is_none() {
+                continue;
+            }
+            if step.new_alert {
+                // 这批证据已经算在这一层的告警上了：从更大的范围里拿掉，免得同一件事把外层也连带判一次。
+                let (claimed, cooldown) = match self.windows.get(&scope) {
+                    Some(w) => (w.events.iter().map(|e| e.seq).collect::<std::collections::HashSet<Seq>>(), w.mass_alerted_until),
+                    None => Default::default(),
+                };
+                for outer in &o.scopes[level + 1..] {
+                    if let Some(w) = self.windows.get_mut(outer) {
+                        w.events.retain(|e| !claimed.contains(&e.seq));
+                        w.mass_alerted_until = w.mass_alerted_until.max(cooldown);
+                    }
+                }
+            }
+            verdict.alert = step.alert;
+            verdict.new_alert = step.new_alert;
+            verdict.froze = step.froze;
+            verdict.rollback = step.rollback;
+            break;
+        }
+        self.prune(o.time);
+        verdict
+    }
+
+    /// 丢掉空闲的窗口。每条命令都是一个作业，长时间运行的守护进程会见到无数个作业；
+    /// 窗口里的东西过了时间窗就没有用了，所以只需要记住“最近活动过的”那些。
+    fn prune(&mut self, now: TimeNs) {
+        if self.windows.len() < self.prune_at {
+            return;
+        }
+        let horizon = now - self.cfg.window_ms as i64 * NS_PER_MS;
+        self.windows.retain(|_, w| !w.idle(now, horizon));
+        self.prune_at = (self.windows.len() * 2).max(PRUNE_MIN);
+    }
+
+    /// 在一个范围的窗口里记下这次观测并判定。
+    fn observe_in(&mut self, scope: ActorId, o: &Observation, cipher_like: bool, muted: bool) -> Verdict {
+        let mut verdict = Verdict::default();
+        let cfg = self.cfg;
+        let w = self.windows.entry(scope).or_default();
+        let muted = muted || w.released;
         let horizon = o.time - cfg.window_ms as i64 * NS_PER_MS;
         while w.events.front().is_some_and(|e| e.time < horizon) {
             w.events.pop_front();
@@ -393,18 +498,27 @@ impl Guardian {
         if let Some((score, reason, type_lost)) = hit {
             verdict.suspicious = true;
             w.episode.get_or_insert(o.seq);
-            w.events.push_back(Ev { time: o.time, ino: o.ino, score, reason, type_lost, shared: o.shared.unwrap_or(0.0), path: o.path.to_string() });
+            w.events.push_back(Ev {
+                seq: o.seq,
+                time: o.time,
+                ino: o.ino,
+                score,
+                reason,
+                type_lost,
+                shared: o.shared.unwrap_or(0.0),
+                path: o.path.to_string(),
+            });
         }
 
         // “批量删除”只提示、不熔断：`rm -rf` 是再正常不过的操作，而且删掉的东西都找得回来。
-        if w.deletes.len() as u32 >= cfg.mass_delete && o.time >= w.mass_alerted_until && !w.released {
+        if w.deletes.len() as u32 >= cfg.mass_delete && o.time >= w.mass_alerted_until && !muted {
             w.mass_alerted_until = o.time + cfg.window_ms as i64 * NS_PER_MS * 6;
             let id = self.alerts.last().map(|a| a.id + 1).unwrap_or(1);
             let alert = Alert {
                 id,
                 time: o.time,
                 kind: AlertKind::MassDelete,
-                actor: o.root,
+                actor: scope,
                 score: w.deletes.len() as f32,
                 files: w.deletes.len() as u32,
                 first_seq: o.seq.saturating_sub(w.deletes.len() as u64),
@@ -419,7 +533,7 @@ impl Guardian {
             return verdict;
         }
 
-        if !verdict.suspicious || w.released {
+        if !verdict.suspicious || muted {
             return verdict;
         }
         let total: f32 = w.events.iter().map(|e| e.score).sum();
@@ -485,7 +599,7 @@ impl Guardian {
                     id,
                     time: o.time,
                     kind: AlertKind::Ransomware,
-                    actor: o.root,
+                    actor: scope,
                     score: total,
                     files,
                     first_seq,
@@ -499,8 +613,8 @@ impl Guardian {
                 verdict.alert = Some(alert);
                 verdict.new_alert = true;
                 // 未能归因到具体进程的写入（actor 0）只告警，不熔断。
-                if self.mode >= GuardMode::Freeze && o.root != 0 {
-                    self.frozen.insert(o.root);
+                if self.mode >= GuardMode::Freeze && scope != 0 {
+                    self.frozen.insert(scope);
                     verdict.froze = true;
                     verdict.rollback = self.mode == GuardMode::Rollback;
                 }
@@ -518,7 +632,7 @@ mod tests {
         Observation {
             seq,
             time: t_ms * NS_PER_MS,
-            root: 7,
+            scopes: &[7],
             kind,
             ino,
             parent: 2,
@@ -669,5 +783,96 @@ mod tests {
         assert_eq!(warned, 1);
         assert_eq!(g.alerts()[0].kind, AlertKind::MassDelete);
         assert!(!g.is_frozen(7));
+    }
+
+    // ───────────── 按范围累计 ─────────────
+
+    /// 把观测值挂到一条范围链上：`[作业, 外层作业, …]`。
+    fn within<'a>(mut o: Observation<'a>, scopes: &'a [ActorId]) -> Observation<'a> {
+        o.scopes = scopes;
+        o
+    }
+
+    #[test]
+    fn work_split_across_many_small_jobs_trips_the_enclosing_scope() {
+        // `for f in *; do tool "$f"; done`：每个文件由一个新作业处理，它们唯一的共同点是外层的 shell（9）。
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        let mut tripped = None;
+        for i in 0..20u64 {
+            let chain = [100 + i as ActorId, 9];
+            let v = g.observe(&within(obs(i + 1, i as i64 * 100, OpKind::Write, 100 + i), &chain));
+            assert!(v.suspicious);
+            if v.froze {
+                tripped = Some((i + 1, v.alert.unwrap().actor));
+                break;
+            }
+        }
+        assert_eq!(tripped, Some((5, 9)), "the fifth file trips, and it is the shell that gets the alert");
+        // shell 被熔断 ⇒ 它里面的任何作业（包括还没出现过的）都不能再写；别的进程树不受影响。
+        assert_eq!(g.frozen_scope(&[555, 9]), Some(9));
+        assert_eq!(g.frozen_scope(&[555, 8]), None);
+        assert!(!g.is_frozen(100), "the small jobs themselves were never individually frozen");
+        assert_eq!(g.alerts().len(), 1);
+    }
+
+    #[test]
+    fn a_job_that_trips_does_not_drag_its_parent_along() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        // 作业 7（在 shell 9 里）自己改写了 5 个文件：告警落在作业 7 上，而不是 shell 上。
+        for i in 0..5u64 {
+            let v = g.observe(&within(obs(i + 1, i as i64 * 100, OpKind::Write, 100 + i), &[7, 9]));
+            assert_eq!(v.froze, i == 4);
+            if v.froze {
+                assert_eq!(v.alert.unwrap().actor, 7);
+            }
+        }
+        assert!(g.is_frozen(7) && !g.is_frozen(9));
+        // 同一个 shell 里的另一条命令紧接着做了两次可疑写入：外层看到的应该只有这两次，而不是 5 + 2。
+        for i in 0..2u64 {
+            let v = g.observe(&within(obs(10 + i, 600 + i as i64 * 100, OpKind::Write, 200 + i), &[8, 9]));
+            assert!(v.suspicious && !v.froze && v.alert.is_none());
+        }
+        assert_eq!(g.alerts().len(), 1);
+        assert!((g.score_of(9, 800 * NS_PER_MS) - 6.0).abs() < 0.01, "score of the shell: {}", g.score_of(9, 800 * NS_PER_MS));
+        assert_eq!(g.frozen_scope(&[8, 9]), None, "the sibling job keeps working");
+    }
+
+    #[test]
+    fn activity_inside_an_alerted_scope_stays_on_that_alert() {
+        // 只告警不熔断的模式下，出问题的作业还在继续写：记在已有的告警上，不另起告警，也不向外层累计。
+        let mut g = Guardian::new(GuardMode::Alert, GuardConfig::default());
+        for i in 0..40u64 {
+            let v = g.observe(&within(obs(i + 1, i as i64 * 100, OpKind::Write, 100 + i), &[7, 9]));
+            assert_eq!(v.new_alert, i == 4, "file #{i}");
+            assert!(!v.froze);
+        }
+        assert_eq!(g.alerts().len(), 1);
+        assert!(g.alerts()[0].files >= 30);
+        assert_eq!(g.score_of(9, 4000 * NS_PER_MS), 0.0, "nothing leaks to the enclosing scope");
+    }
+
+    #[test]
+    fn releasing_a_scope_vouches_for_everything_inside_it() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        g.release_actor(9);
+        for i in 0..30u64 {
+            let chain = [100 + (i % 3) as ActorId, 9];
+            let v = g.observe(&within(obs(i + 1, i as i64 * 50, OpKind::Write, 100 + i), &chain));
+            assert!(!v.froze && v.alert.is_none());
+        }
+        assert!(g.alerts().is_empty());
+    }
+
+    #[test]
+    fn idle_windows_are_forgotten() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        // 两万条命令，每条一个作业：记住的窗口数不能跟着无限增长。
+        for i in 0..20_000u64 {
+            let chain = [1000 + i as ActorId, 9];
+            let mut o = within(obs(i + 1, i as i64 * 100, OpKind::Write, 100 + i), &chain);
+            o.entropy = Some(4.5); // 普通写入
+            g.observe(&o);
+        }
+        assert!(g.tracked_scopes() <= 2 * PRUNE_MIN, "{} windows kept", g.tracked_scopes());
     }
 }

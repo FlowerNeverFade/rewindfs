@@ -300,22 +300,41 @@ impl Fs {
         self.journal.sync()
     }
 
+    /// 文件系统是否还能接受修改（出过 I/O 错误之后转为只读）。
+    fn check_alive(&self) -> Result<()> {
+        match &self.failed {
+            Some(msg) => Err(FsError::with(Errno::EROFS, format!("filesystem is read-only after an I/O error: {msg}"))),
+            None => Ok(()),
+        }
+    }
+
     /// 这个操作者现在是否允许修改文件系统（文件系统未转只读、所在作业未被 Guardian 熔断）。
     pub fn check_write(&self, ctx: &Ctx) -> Result<()> {
-        if let Some(msg) = &self.failed {
-            return Err(FsError::with(Errno::EROFS, format!("filesystem is read-only after an I/O error: {msg}")));
-        }
-        let root = self.st.root_of(ctx.actor);
-        if self.guard.is_frozen(root) {
-            let id = self.guard.alert_of(root).unwrap_or(0);
-            return Err(FsError::with(Errno::EROFS, format!("actor frozen by guardian (alert #{id})")));
+        self.check_alive()?;
+        // 操作者所在的作业、或者任何一层把它包在里面的作业被熔断，它都不能写。
+        if self.guard.any_frozen() {
+            if let Some(scope) = self.guard.frozen_scope(&self.st.scopes(ctx.actor)) {
+                let id = self.guard.alert_of(scope).unwrap_or(0);
+                return Err(FsError::with(Errno::EROFS, format!("actor frozen by guardian (alert #{id})")));
+            }
         }
         Ok(())
     }
 
+    /// 这个操作者现在是否被 Guardian 熔断（它自己的作业，或者外层的某个作业）。
+    pub fn is_frozen(&self, actor: ActorId) -> bool {
+        self.guard.any_frozen() && self.guard.frozen_scope(&self.st.scopes(actor)).is_some()
+    }
+
     /// 执行一个事务。闭包必须先完成所有校验再调用 `exec`。
     pub(crate) fn txn<R>(&mut self, ctx: &Ctx, kind: OpKind, f: impl FnOnce(&mut Tx) -> Result<R>) -> Result<(R, Seq)> {
-        self.check_write(ctx)?;
+        // 恢复、撤销、打标签只能经由控制接口（命令行 / 仪表盘 / API）发起，文件接口上发不出这些操作 ——
+        // 它们是用户明确的决定，是“补救措施”本身，不受熔断限制。否则被熔断的 shell 连回滚都做不了。
+        if matches!(kind, OpKind::Restore | OpKind::Undo | OpKind::Tag) {
+            self.check_alive()?;
+        } else {
+            self.check_write(ctx)?;
+        }
         let head = TxnHead { seq: self.st.head + 1, time: ctx.now.max(self.st.last_time), actor: ctx.actor, kind };
         let mut tx = Tx { st: &mut self.st, head, prims: Vec::new(), sum: Summary::new(0, String::new()), inval: Vec::new(), obs: None };
         let out = match f(&mut tx) {
@@ -333,11 +352,11 @@ impl Fs {
         // Guardian 在提交路径上观察这次操作。
         let mut new_alert = None;
         if let Some(x) = obs {
-            let root = self.st.root_of(ctx.actor);
+            let scopes = self.st.scopes(ctx.actor);
             let verdict = self.guard.observe(&Observation {
                 seq: head.seq,
                 time: head.time,
-                root,
+                scopes: &scopes,
                 kind,
                 ino: sum.ino,
                 parent: x.parent,
@@ -939,6 +958,19 @@ impl Fs {
         Ok(())
     }
 
+    /// 进程在登记之后才 `exec` 成别的程序（shell 先打开重定向的目标文件、再 exec 命令，是最常见的情形）：
+    /// 更新它的名字，让日志里显示的是真正干活的那个程序。
+    pub fn refresh_actor(&mut self, id: ActorId, comm: &str, exe: &str, cmdline: &str) -> Result<()> {
+        let mut info = self.st.actor(id).ok_or(FsError::new(Errno::ENOENT))?.clone();
+        let clip = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+        info.comm = clip(comm, 64);
+        info.exe = clip(exe, 256);
+        info.cmdline = clip(cmdline, 512);
+        self.journal.append(&JRec::Actor(info.clone()))?;
+        self.st.actors[id as usize] = info;
+        Ok(())
+    }
+
     /// 把一个操作者设为“作业”的根（`rewind run` 启动的会话就是这样一个作业）：
     /// 之后登记的后代进程都归入它，Guardian 的评分、熔断以及按会话撤销都以它为单位。
     pub fn set_job_root(&mut self, id: ActorId, label: Option<&str>) -> Result<()> {
@@ -982,8 +1014,12 @@ impl Fs {
             ids.push(id);
         }
         if let Some(a) = actor {
-            let root = self.st.root_of(a);
-            ids.extend(self.guard.release_actor(root));
+            // 放行它自己的作业；外层如果有被熔断（或正在告警）的范围，也一并放行，否则它还是写不了。
+            for (level, scope) in self.st.scopes(a).into_iter().enumerate() {
+                if level == 0 || self.guard.is_frozen(scope) || self.guard.has_open_alert(scope) {
+                    ids.extend(self.guard.release_actor(scope));
+                }
+            }
         }
         for id in ids {
             self.journal.append(&JRec::AlertState { id, state: AlertState::Released.to_u8() })?;

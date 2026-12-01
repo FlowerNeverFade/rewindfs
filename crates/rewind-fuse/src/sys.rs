@@ -171,8 +171,14 @@ pub fn daemonize(log_path: &Path) -> io::Result<Option<File>> {
 
 #[derive(Clone, Debug, Default)]
 pub struct ProcInfo {
+    /// 进程状态字符（`R` 运行、`S` 睡眠、`Z` 僵尸……）。
+    pub state: u8,
     pub ppid: u32,
     pub session: u32,
+    /// 控制终端的设备号；0 表示没有控制终端。
+    pub tty: i32,
+    /// 内核的进程标志位（`PF_*`）。
+    pub flags: u64,
     /// 进程启动时间（自开机起的时钟滴答数），与 pid 一起唯一标识一个进程。
     pub starttime: u64,
     pub comm: String,
@@ -191,18 +197,50 @@ pub fn proc_info(pid: u32) -> Option<ProcInfo> {
     let close = s.rfind(')')?;
     let comm = s.get(open + 1..close)?.to_string();
     let rest: Vec<&str> = s.get(close + 2..)?.split_ascii_whitespace().collect();
-    // rest[0] = state, [1] = ppid, [2] = pgrp, [3] = session, …, [19] = starttime（第 22 个字段）
-    Some(ProcInfo { ppid: rest.get(1)?.parse().ok()?, session: rest.get(3)?.parse().ok()?, starttime: rest.get(19)?.parse().ok()?, comm })
+    // rest[0] = state, [1] = ppid, [2] = pgrp, [3] = session, [4] = tty_nr, [5] = tpgid, [6] = flags, …,
+    // [19] = starttime（第 22 个字段）
+    Some(ProcInfo {
+        state: rest.first()?.bytes().next()?,
+        ppid: rest.get(1)?.parse().ok()?,
+        session: rest.get(3)?.parse().ok()?,
+        tty: rest.get(4)?.parse().ok()?,
+        flags: rest.get(6)?.parse().ok()?,
+        starttime: rest.get(19)?.parse().ok()?,
+        comm,
+    })
+}
+
+/// `PF_FORKNOEXEC`：fork 出来之后还没有 exec 过 —— 它还是父进程的一份拷贝
+/// （shell 的子 shell；或者一条命令刚被 fork 出来、正在打开重定向的目标文件、还没来得及 exec）。
+pub const PF_FORKNOEXEC: u64 = 0x40;
+
+/// 进程是否已经结束：不存在了，或者只剩一个等父进程回收的僵尸。
+pub fn proc_gone(pid: u32) -> bool {
+    proc_info(pid).is_none_or(|i| matches!(i.state, b'Z' | b'X'))
+}
+
+/// 进程的有效用户（`/proc/<pid>` 目录的属主）。
+pub fn proc_uid(pid: u32) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid())
+}
+
+/// 进程的标准输入是不是一个终端。读不到（别的用户的进程）按“不是”算。
+pub fn proc_stdin_is_tty(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/fd/0")).is_ok_and(|p| {
+        let p = p.to_string_lossy();
+        p.starts_with("/dev/pts/") || p.starts_with("/dev/tty")
+    })
 }
 
 pub fn proc_exe(pid: u32) -> String {
     std::fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-pub fn proc_cmdline(pid: u32) -> String {
+/// 进程的命令行参数（`/proc/<pid>/cmdline`，以 NUL 分隔）。
+pub fn proc_argv(pid: u32) -> Vec<String> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let parts: Vec<String> = raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
-    parts.join(" ")
+    raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
 }
 
 /// 进程启动的墙上时间（毫秒）：开机时间 + 启动滴答数 / 每秒滴答数。

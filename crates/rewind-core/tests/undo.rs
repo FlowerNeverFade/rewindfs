@@ -251,3 +251,213 @@ fn undo_of_nothing_is_a_no_op() {
     assert_eq!((res.undone_ops, res.seq), (0, None));
     assert_eq!(w.h.fs.head(), head);
 }
+
+// ───────────── 交错修改：能撤多少撤多少，撤不了的如实报告（评测报告 #2） ─────────────
+
+#[test]
+fn interleaved_edits_undo_the_tail_and_report_the_rest() {
+    let mut w = world();
+    // A 整体改写 → B 追加 → A 再追加。
+    w.h.actor = w.agent;
+    w.h.write_file("/p/x.txt", &[b'A'; 100]).unwrap();
+    w.h.actor = w.human;
+    w.h.write_at("/p/x.txt", 100, &[b'B'; 10]).unwrap();
+    w.h.actor = w.agent;
+    w.h.write_at("/p/x.txt", 110, &[b'a'; 7]).unwrap();
+    let res = w.undo(true, None);
+    // 能撤销的只有最后那 7 个字节：再往前退就会毁掉 B 的追加。
+    let mut want = vec![b'A'; 100];
+    want.extend([b'B'; 10]);
+    assert_eq!(w.text("/p/x.txt").as_bytes(), &want[..]);
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert_eq!(res.conflicts[0].0, "/p/x.txt");
+    assert!(res.conflicts[0].1.contains("盖在下面"), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 1), "one write undone, the other honestly reported as kept");
+    w.h.check_fsck("after undo");
+}
+
+#[test]
+fn counts_tell_undone_from_kept() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.write_file("/p/x.txt", b"agent x\n").unwrap(); // 之后会被别人盖住
+    w.h.write_file("/p/z.txt", b"agent z\n").unwrap(); // 可以撤销
+    w.h.actor = w.human;
+    w.h.write_file("/p/x.txt", b"human x\n").unwrap();
+    let res = w.undo(true, None);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 1));
+    assert_eq!(w.text("/p/z.txt"), "original z\n");
+    assert_eq!(w.text("/p/x.txt"), "human x\n");
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+}
+
+#[test]
+fn putting_the_original_back_by_hand_leaves_nothing_to_report() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.write_file("/p/x.txt", b"agent was here\n").unwrap();
+    w.h.actor = w.human;
+    w.h.write_file("/p/x.txt", b"original x\n").unwrap();
+    let res = w.undo(true, None);
+    assert!(res.conflicts.is_empty(), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops, res.seq), (1, 0, None));
+}
+
+#[test]
+fn a_file_we_created_keeps_the_work_others_put_into_it() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.create("/p/notes.md").unwrap();
+    w.h.write_file("/p/notes.md", b"agent draft\n").unwrap();
+    w.h.actor = w.human;
+    w.h.write_at("/p/notes.md", 12, b"human paragraph\n").unwrap();
+    w.h.actor = w.agent;
+    w.h.write_at("/p/notes.md", 28, b"agent junk\n").unwrap();
+    let res = w.undo(true, None);
+    // 文件留下（里面有别人的工作），但该操作者最后那次改动撤销了：回到别人留下的最后状态。
+    assert_eq!(w.text("/p/notes.md"), "agent draft\nhuman paragraph\n");
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert!(res.conflicts[0].1.contains("由该操作者创建"), "{:?}", res.conflicts);
+    // 创建 + 初稿留下了；最后一次追加撤销了。
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 2));
+    w.h.check_fsck("after undo");
+}
+
+#[test]
+fn a_file_we_created_that_someone_else_renamed_is_kept_and_reported() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.create("/p/out.log").unwrap();
+    w.h.write_file("/p/out.log", b"produced by the agent\n").unwrap();
+    w.h.actor = w.human;
+    w.h.rename("/p/out.log", "/p/keep-this.log").unwrap();
+    let res = w.undo(true, None);
+    assert!(w.exists("/p/keep-this.log") && !w.exists("/p/out.log"));
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert_eq!(res.conflicts[0].0, "/p/keep-this.log");
+    assert_eq!((res.undone_ops, res.skipped_ops, res.seq), (0, 2, None));
+}
+
+#[test]
+fn a_lock_file_someone_else_cleaned_up_is_not_noise() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.create("/p/.lock").unwrap();
+    w.h.actor = w.human;
+    w.h.unlink("/p/.lock").unwrap();
+    let res = w.undo(true, None);
+    assert!(res.conflicts.is_empty(), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 0));
+}
+
+#[test]
+fn a_name_reused_in_between_gets_the_other_actors_file_back() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.unlink("/p/x.txt").unwrap(); // ① 删掉原来的 x
+    w.h.actor = w.human;
+    w.h.create("/p/x.txt").unwrap(); // ② 人新建了一个 x
+    w.h.write_file("/p/x.txt", b"the human's new x\n").unwrap();
+    w.h.actor = w.agent;
+    w.h.unlink("/p/x.txt").unwrap(); // ③ 又被删掉
+    let res = w.undo(true, None);
+    // ③ 可以撤销：人的文件回来了。① 撤销不了：原来那个 x 的位置已经被人的文件占了。
+    assert_eq!(w.text("/p/x.txt"), "the human's new x\n");
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert!(res.conflicts[0].1.contains("盖在下面"), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 1));
+    w.h.check_fsck("after undo");
+}
+
+/// 两个操作者在**同一个**目录里随机折腾。撤销其中一个之后，不变式是：
+/// 每个文件要么保持撤销前的样子，要么回到历史上真实出现过的某个状态；统计数字自洽；fsck 通过；
+/// 并且再把整棵树 restore 回撤销之前，一切原样回来。
+#[test]
+fn overlapping_work_never_invents_a_state_and_the_numbers_add_up() {
+    for seed in 301..=324u64 {
+        let mut h = Harness::new(Fs::in_memory(small_chunk_opts(), T0), seed);
+        let setup = actor(&mut h.fs, "setup", None, None);
+        let a = actor(&mut h.fs, "agent", None, None);
+        let b = actor(&mut h.fs, "human", None, None);
+        let undoer = actor(&mut h.fs, "rewind", None, None);
+        h.actor = setup;
+        h.mkdir("/w").unwrap();
+        for _ in 0..30 {
+            h.step(Some("/w"));
+        }
+        let mut ours = 0u64;
+        for _ in 0..80 {
+            h.actor = if h.rng.chance(50) { a } else { b };
+            let before = h.fs.head();
+            h.step(Some("/w"));
+            if h.actor == a {
+                ours += h.fs.head() - before;
+            }
+        }
+        let before_undo = h.model.clone();
+        let head = h.fs.head();
+        let what = format!("seed {seed}");
+
+        h.actor = undoer;
+        let ctx = h.ctx();
+        let res = h.fs.undo(&ctx, a, true, None, None, false).unwrap();
+        assert_eq!(res.undone_ops + res.skipped_ops, ours, "{what}: every operation is either undone or reported as kept");
+        assert_eq!(res.skipped_ops == 0, res.conflicts.is_empty(), "{what}: kept operations and conflicts go together: {:?}", res.conflicts);
+        h.check_fsck(&what);
+
+        // 撤销后的每个文件：内容要么和撤销前一样，要么等于它（同一路径）在历史上某个时刻的内容。
+        let after = dump(&h.fs, None);
+        for (path, node) in &after {
+            if before_undo.get(path) == Some(node) {
+                continue;
+            }
+            let seen = h.history.iter().any(|t| t.values().any(|n| n == node));
+            assert!(seen, "{what}: {path} is in a state that never existed: {node:?}");
+        }
+        // 撤销本身可以撤销。
+        let ctx = h.ctx();
+        h.fs.restore(&ctx, "/", head, false).unwrap();
+        h.model = before_undo;
+        h.snap();
+        h.check_now(&format!("{what}: undo of the undo"));
+    }
+}
+
+#[test]
+fn a_file_someone_else_moved_on_is_left_where_they_put_it() {
+    let mut w = world();
+    let ino = w.h.ino("/p/x.txt");
+    w.h.actor = w.agent;
+    w.h.rename("/p/x.txt", "/p/y.txt").unwrap();
+    w.h.actor = w.human;
+    w.h.rename("/p/y.txt", "/p/z.txt").unwrap();
+    let res = w.undo(true, None);
+    // 把它挂回 /p/x.txt 会让同一个文件同时出现在两处（多一个硬链接）：留在人放的地方，并说明原因。
+    assert!(!w.exists("/p/x.txt") && !w.exists("/p/y.txt") && w.exists("/p/z.txt"));
+    assert_eq!(w.h.fs.stat(ino, None).unwrap().nlink, 1);
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert_eq!(res.conflicts[0].0, "/p/x.txt");
+    assert!(res.conflicts[0].1.contains("/p/z.txt"), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops, res.seq), (0, 1, None));
+}
+
+#[test]
+fn a_removed_hard_link_does_come_back() {
+    let mut w = world();
+    let ino = w.h.ino("/p/x.txt");
+    // 原本就有两个名字的文件，其中一个被删掉：撤销要把它挂回来（这不是“多出一个名字”）。
+    w.h.actor = w.human;
+    let ctx = w.h.ctx();
+    let dir = w.h.ino("/p");
+    w.h.fs.link(&ctx, ino, dir, b"x-alias.txt").unwrap();
+    w.h.model.insert("/p/x-alias.txt".into(), Node::File(b"original x\n".to_vec()));
+    w.h.snap();
+    w.h.actor = w.agent;
+    w.h.unlink("/p/x.txt").unwrap();
+    let res = w.undo(true, None);
+    assert!(res.conflicts.is_empty(), "{:?}", res.conflicts);
+    assert!(w.exists("/p/x.txt") && w.exists("/p/x-alias.txt"));
+    assert_eq!(w.h.fs.stat(ino, None).unwrap().nlink, 2);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 0));
+    w.h.check_fsck("after undo");
+}

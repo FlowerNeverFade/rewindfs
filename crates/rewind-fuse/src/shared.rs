@@ -17,7 +17,7 @@ use rewind_core::state::Inval;
 use rewind_core::types::*;
 use rewind_core::wbuf::WriteBuf;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -317,18 +317,117 @@ impl Shared {
 ///
 /// 处理 FUSE 请求时，发起请求的进程正阻塞在系统调用里等我们应答，所以这时去读
 /// `/proc/<pid>` 一定读得到（哪怕它是一个转瞬即逝的 `rm`）。读到的内容：
-/// 进程号（线程号要先换成进程号）、启动时间、父进程、会话、命令名、可执行文件、命令行。
-/// 然后沿父进程链向上，直到会话首进程（通常是登录 shell），把整条链登记成一棵进程树。
+/// 进程号（线程号要先换成进程号）、启动时间、父进程、会话、控制终端、命令名、可执行文件、命令行。
 ///
-/// **作业（job）**：会话首进程直接启动的命令各自成为一个作业，它派生的子进程都归入这个作业。
-/// Guardian 以作业为单位评分和熔断 —— 冻结的是那条出问题的命令，而不是用户的整个 shell。
+/// # 进程树
+///
+/// 沿**真实的父进程链**向上登记，跨越会话边界 —— `setsid`、`nohup`、被另起会话的子任务都还在同一棵树上，
+/// `rewind undo --actor <根>` 才能把它们一并撤销。向上追溯到下面三者之一为止：
+///
+/// - 一个**交互式 shell**：它就是这棵树的顶，再往上（终端模拟器、tmux、sshd）与“谁干的”无关；
+/// - 会话管理进程（sshd、systemd、cron、tmux 服务端……）或 1 号进程；
+/// - 属于另一个用户的进程（`sudo` / `su` 的边界）。
+///
+/// # 作业
+///
+/// **作业（job）** 是 Guardian 评分与熔断的基本单位。一个进程自成一个作业，如果它
+///
+/// - 是在交互式 shell 里直接敲出来的命令（要熔断的是那条命令，而不是用户的整个 shell）；
+/// - 是一个新会话的首进程（`setsid`、ssh 远程命令、cron 任务、被别的程序以独立会话启动的子任务）；
+/// - 上面没有可登记的父进程；
+/// - 或者被 `rewind run` 显式声明为一个会话。
+///
+/// 其余进程并入父进程所在的作业。作业划得细没有关系：Guardian 沿着“作业 → 启动它的作业 → …… → 树顶”
+/// 逐层累计证据（见 `rewind_core::guardian` 的“按范围累计”），拆成许多小作业的批量改写会在外层汇合。
+///
+/// # 怎样认出“交互式 shell”
+///
+/// 命令名是一个 shell、有控制终端、标准输入就是终端、命令行里既没有 `-c` 也没有脚本文件，并且它是 exec 出来的、
+/// 不是 fork 出来的拷贝 —— 子 shell `( … )` 和管道里的 `while` 循环属于后者，它们是“一条命令”而不是“一个 shell”。
+/// 判断不了的一律按“不是”处理：最坏的结果是作业划得粗一些，而不是漏掉什么。
 #[derive(Default)]
 pub struct Actors {
     by_tid: Mutex<HashMap<u32, (ActorId, Instant)>>,
     by_proc: Mutex<HashMap<(u32, u64), ActorId>>,
+    /// 登记是串行的：一个多线程程序的头几个请求会同时到达，不能把同一个进程登记成好几个操作者。
+    register: Mutex<()>,
+    /// 被认定为交互式 shell 的操作者。
+    interactive: Mutex<HashSet<ActorId>>,
+    /// 登记时还没有 exec 的进程：接下来的几次请求里再看一眼，exec 之后把名字换成真正的程序。
+    pre_exec: Mutex<HashMap<ActorId, PreExec>>,
+    /// 复查只在“最近登记过尚未 exec 的进程”之后的一小段时间里进行（`Shared::started` 起算的毫秒数）；
+    /// 过了这个时刻，请求路径上只多一次原子读。
+    pre_exec_until: AtomicU64,
+}
+
+struct PreExec {
+    pid: u32,
+    starttime: u64,
+    checks_left: u8,
+    since: Instant,
 }
 
 const TID_CACHE_TTL: Duration = Duration::from_secs(2);
+/// 一个登记时还没有 exec 的进程，最多在它随后的这么多次请求里复查。
+const PRE_EXEC_CHECKS: u8 = 16;
+/// fork → 打开重定向目标 → exec 是紧挨着发生的：登记之后这么久还没有 exec 的，就是一个真正的子 shell。
+const PRE_EXEC_WINDOW: Duration = Duration::from_secs(2);
+
+const SHELLS: &[&str] = &["bash", "sh", "zsh", "fish", "dash", "ksh", "ksh93", "mksh", "ash", "tcsh", "csh"];
+
+/// 会话管理进程：进程树向上追溯到这里为止。
+fn is_session_manager(comm: &str) -> bool {
+    matches!(
+        comm,
+        "sshd"
+            | "sshd-session"
+            | "systemd"
+            | "init"
+            | "login"
+            | "cron"
+            | "crond"
+            | "atd"
+            | "tmux: server"
+            | "screen"
+            | "SCREEN"
+            | "containerd-shim"
+            | "dockerd"
+            | "runc"
+    )
+}
+
+/// 这个 shell 是不是被叫来执行一段给定的命令或一个脚本文件的（那它就不是交互式的）。
+pub(crate) fn shell_runs_something(argv: &[String]) -> bool {
+    let mut args = argv.iter().skip(1).map(String::as_str);
+    while let Some(a) = args.next() {
+        if a == "--" {
+            return args.next().is_some();
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            if long == "command" || long.starts_with("command=") {
+                return true; // fish
+            }
+            if matches!(long, "rcfile" | "init-file" | "init-command") {
+                args.next(); // 这几个选项后面跟着一个参数，不是脚本
+            }
+        } else if a.len() > 1 && (a.starts_with('-') || a.starts_with('+')) {
+            let flags = &a[1..];
+            if a.starts_with('-') && flags.contains('c') {
+                return true; // -c、-lc、-ic …
+            }
+            if flags.ends_with('o') || flags.ends_with('O') {
+                args.next(); // -o vi、-O extglob
+            }
+        } else {
+            return true; // 第一个不是选项的参数就是脚本文件
+        }
+    }
+    false
+}
+
+fn is_interactive_shell(pid: u32, info: &sys::ProcInfo, argv: &[String]) -> bool {
+    info.tty != 0 && info.flags & sys::PF_FORKNOEXEC == 0 && SHELLS.contains(&info.comm.as_str()) && !shell_runs_something(argv) && sys::proc_stdin_is_tty(pid)
+}
 
 impl Actors {
     pub fn resolve(&self, shared: &Shared, tid: u32) -> ActorId {
@@ -336,13 +435,18 @@ impl Actors {
             return 0;
         }
         let now = Instant::now();
-        if let Some((id, when)) = self.by_tid.lock().unwrap().get(&tid) {
-            if now.duration_since(*when) < TID_CACHE_TTL {
-                return *id;
+        let cached = self.by_tid.lock().unwrap().get(&tid).filter(|(_, when)| now.duration_since(*when) < TID_CACHE_TTL).map(|(id, _)| *id);
+        if let Some(id) = cached {
+            if (now.duration_since(shared.started).as_millis() as u64) < self.pre_exec_until.load(Ordering::Relaxed) {
+                self.check_exec(shared, id);
             }
+            return id;
         }
         let tgid = sys::tgid_of(tid).unwrap_or(tid);
-        let id = self.resolve_proc(shared, tgid, 0).unwrap_or(0);
+        let id = {
+            let _serial = self.register.lock().unwrap();
+            self.resolve_proc(shared, tgid, 0).unwrap_or(0)
+        };
         let mut cache = self.by_tid.lock().unwrap();
         if cache.len() > 65_536 {
             cache.retain(|_, v| now.duration_since(v.1) < TID_CACHE_TTL);
@@ -352,7 +456,7 @@ impl Actors {
     }
 
     fn resolve_proc(&self, shared: &Shared, pid: u32, depth: u32) -> Option<ActorId> {
-        if pid <= 1 || depth > 16 {
+        if pid <= 1 || depth > 24 {
             return None;
         }
         let info = sys::proc_info(pid)?;
@@ -360,24 +464,112 @@ impl Actors {
         if let Some(id) = self.by_proc.lock().unwrap().get(&key) {
             return Some(*id);
         }
-        // 只在同一个会话内向上追溯：会话首进程的父进程（sshd、终端模拟器、tmux…）不算。
-        let parent = if info.ppid > 1 && pid != info.session {
-            match sys::proc_info(info.ppid) {
-                Some(p) if p.session == info.session => self.resolve_proc(shared, info.ppid, depth + 1),
-                _ => None,
-            }
-        } else {
+        // 向上追溯时遇到会话管理进程就到头了。发起请求的进程本身不受此限：sftp-server 也得有个名字。
+        if depth > 0 && is_session_manager(&info.comm) {
+            return None;
+        }
+        let argv = sys::proc_argv(pid);
+        let pre_exec = info.flags & sys::PF_FORKNOEXEC != 0;
+        let interactive = is_interactive_shell(pid, &info, &argv);
+        // 交互式 shell 是树顶；换了用户也到此为止。
+        let parent = if interactive || info.ppid <= 1 || sys::proc_uid(info.ppid) != sys::proc_uid(pid) {
             None
+        } else {
+            self.resolve_proc(shared, info.ppid, depth + 1)
         };
         let exe = sys::proc_exe(pid);
-        let cmdline = sys::proc_cmdline(pid);
         let mut fs = shared.fs_write();
-        // 父进程没有父进程（它是会话首进程）→ 自成一个作业；否则并入父进程所在的作业。
-        let root = parent.and_then(|p| fs.state().actor(p)).and_then(|p| p.parent.map(|_| p.root));
-        let id = fs.register_actor(pid, sys::proc_start_ms(info.starttime), &info.comm, &exe, &cmdline, parent, root, None).ok()?;
+        let root = match parent {
+            None => None,                                                     // 树顶
+            Some(p) if self.interactive.lock().unwrap().contains(&p) => None, // 在交互式 shell 里敲的命令
+            Some(_) if pid == info.session => None,                           // 新会话的首进程
+            Some(p) => Some(fs.state().root_of(p)),                           // 其余并入父进程所在的作业
+        };
+        let id = fs.register_actor(pid, sys::proc_start_ms(info.starttime), &info.comm, &exe, &argv.join(" "), parent, root, None).ok()?;
         drop(fs);
+        if interactive {
+            self.interactive.lock().unwrap().insert(id);
+        }
+        if pre_exec {
+            let mut map = self.pre_exec.lock().unwrap();
+            // 没等到 exec 就退出了的进程（子 shell、重定向失败的命令）会留在这里：顺手清掉。
+            map.retain(|_, p| p.since.elapsed() < PRE_EXEC_WINDOW);
+            map.insert(id, PreExec { pid, starttime: info.starttime, checks_left: PRE_EXEC_CHECKS, since: Instant::now() });
+            let until = shared.started.elapsed() + PRE_EXEC_WINDOW;
+            self.pre_exec_until.store(until.as_millis() as u64, Ordering::Relaxed);
+        }
         self.by_proc.lock().unwrap().insert(key, id);
         Some(id)
+    }
+
+    /// `cmd > file`：shell 先 fork，子进程打开（并截断）`file`，然后才 exec `cmd`。第一个请求到来时它还叫 `bash`。
+    /// 所以对登记时尚未 exec 的进程，在它随后的几次请求里复查一下：exec 发生了，就把名字换成真正干活的程序。
+    fn check_exec(&self, shared: &Shared, id: ActorId) {
+        let (pid, starttime) = {
+            let mut map = self.pre_exec.lock().unwrap();
+            let Some(p) = map.get_mut(&id) else { return };
+            let key = (p.pid, p.starttime);
+            p.checks_left -= 1;
+            if p.checks_left == 0 {
+                map.remove(&id);
+            }
+            key
+        };
+        let Some(info) = sys::proc_info(pid) else { return };
+        if info.starttime != starttime || info.flags & sys::PF_FORKNOEXEC != 0 {
+            return;
+        }
+        let argv = sys::proc_argv(pid);
+        let _ = shared.fs_write().refresh_actor(id, &info.comm, &sys::proc_exe(pid), &argv.join(" "));
+        if is_interactive_shell(pid, &info, &argv) {
+            self.interactive.lock().unwrap().insert(id);
+        }
+        self.pre_exec.lock().unwrap().remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod actor_tests {
+    use super::shell_runs_something;
+
+    fn runs(cmdline: &str) -> bool {
+        let argv: Vec<String> = cmdline.split(' ').map(str::to_string).collect();
+        shell_runs_something(&argv)
+    }
+
+    #[test]
+    fn interactive_shells_are_told_apart_from_script_runners() {
+        // 交互式：没有命令、没有脚本。
+        for c in [
+            "bash",
+            "-bash",
+            "-zsh",
+            "bash -i",
+            "bash --login",
+            "bash -l -i",
+            "zsh -il",
+            "bash --norc --noprofile",
+            "bash --rcfile /tmp/rc",
+            "bash -O extglob",
+            "sh -o vi",
+        ] {
+            assert!(!runs(c), "{c} should count as interactive");
+        }
+        // 被叫来执行某样东西的。
+        for c in [
+            "bash -c ls",
+            "sh -c true",
+            "bash -lc ls",
+            "bash -ic ls",
+            "bash script.sh",
+            "bash -x script.sh arg",
+            "sh /tmp/a.sh",
+            "bash -- script.sh",
+            "fish --command ls",
+            "bash --rcfile /tmp/rc run.sh",
+        ] {
+            assert!(runs(c), "{c} runs a command or a script");
+        }
     }
 }
 

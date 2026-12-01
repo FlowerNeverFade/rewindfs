@@ -74,7 +74,10 @@ pub struct RestoreResult {
 #[derive(Clone, Debug, Default)]
 pub struct UndoResult {
     pub seq: Option<Seq>,
+    /// 效果已被完全撤销（或本来就没有留下效果）的操作数。
     pub undone_ops: u64,
+    /// 有一部分效果没能撤销的操作数（每一处都在 `conflicts` 里说明了原因）。
+    pub skipped_ops: u64,
     pub changes: Vec<Change>,
     pub conflicts: Vec<(String, String)>,
 }
@@ -439,7 +442,7 @@ impl Fs {
     /// 变成“冲突”剔除出去；再在一个事务里执行计划。`dry_run` 只做第一步。
     pub fn undo(&mut self, ctx: &Ctx, actor: ActorId, tree: bool, since: Option<Seq>, until: Option<Seq>, dry_run: bool) -> Result<UndoResult> {
         let plan = self.plan_undo(actor, tree, since, until)?;
-        let mut res = UndoResult { seq: None, undone_ops: plan.undone_ops, changes: plan.changes, conflicts: plan.conflicts };
+        let mut res = UndoResult { seq: None, undone_ops: plan.undone_ops, skipped_ops: plan.skipped_ops, changes: plan.changes, conflicts: plan.conflicts };
         if dry_run || (plan.reverts.is_empty() && plan.unbinds.is_empty() && plan.dels.is_empty() && plan.binds.is_empty()) {
             return Ok(res);
         }
@@ -520,12 +523,22 @@ impl Fs {
 
     /// 制定撤销计划（只读）。
     ///
-    /// 1. **内容**：对每个 inode，找到该操作者第一次改动之前的版本作为基准；如果之后又被别人改过 → 冲突，跳过。
-    /// 2. **名字**：对每个目录项，找到该操作者第一次动它之前绑定的 inode 作为基准；如果之后别人又动过这个名字 → 冲突，跳过。
-    ///    现在的绑定与基准不同的，生成“解除现在的绑定”和“恢复基准绑定”两类动作。
-    /// 3. **可行性**：这些动作互相依赖（名字要先腾出来、父目录要还在、目录不能同时出现在两处）。
+    /// 贯穿始终的一条规则：**只退到“别人最后留下的状态”为止**。撤销之后的每个对象，要么是它现在的样子，
+    /// 要么是历史上真实出现过的某个状态 —— 绝不拼出一个从未存在过的状态，也绝不动别人的工作。
+    ///
+    /// 1. **内容**：现在的内容若是该操作者写的，就回退到它这一串连续改动开始之前的版本；
+    ///    若是别人写的，就不动。无论哪种情况，如果该操作者更早的改动还压在别人的版本下面
+    ///    （A→B→A 交错修改同一个文件），这部分撤销不了，如实报告为冲突。
+    /// 2. **名字**：对每个目录项用同样的规则，得到“解除现在的绑定”和“恢复基准绑定”两类动作。
+    /// 3. **可行性**：这些动作互相依赖（名字要先腾出来、父目录要还在、对象不能同时出现在两处）。
     ///    从“全部可行”出发，反复剔除条件不满足的动作，直到不动点 —— 剩下的动作保证可以全部执行，
     ///    被剔除的则作为冲突报告。这样无论情况多复杂，都不会出现“摘下来却挂不回去”的对象。
+    /// 4. **兜底**：该操作者创建的对象，撤销之后如果还在，一定已经有一条冲突说明了原因。
+    ///
+    /// “压在下面的改动”只有在留下了痕迹时才报告：如果它之前的状态和撤销之后的状态一样
+    /// （别人后来把它恢复了原样；或者两个进程先后创建又删除同一个锁文件），就没有什么可说的。
+    ///
+    /// 统计口径：`skipped_ops` 是“至少有一处效果没能撤销”的操作数，`undone_ops` 是其余的。
     fn plan_undo(&self, actor: ActorId, tree: bool, since: Option<Seq>, until: Option<Seq>) -> Result<UndoPlan> {
         let st = &self.st;
         let info = st.actor(actor).ok_or_else(|| FsError::with(Errno::ENOENT, format!("no such actor: {actor}")))?;
@@ -544,8 +557,10 @@ impl Fs {
             (1..vs.len()).find(|&j| !is_ours(vs[j].seq) && vs[j].data_differs(&vs[j - 1])).map(|j| vs[j].seq)
         };
 
+        let total_ops = st.ops.iter().filter(|o| is_ours(o.seq)).count() as u64;
         let mut plan = UndoPlan {
-            undone_ops: st.ops.iter().filter(|o| is_ours(o.seq)).count() as u64,
+            undone_ops: total_ops,
+            skipped_ops: 0,
             reverts: Vec::new(),
             unbinds: Vec::new(),
             dels: Vec::new(),
@@ -556,45 +571,89 @@ impl Fs {
             lo,
             hi,
         };
-        if plan.undone_ops == 0 {
+        if total_ops == 0 {
             return Ok(plan);
         }
         let mut inos: Vec<Ino> = st.inodes.keys().copied().collect();
         inos.sort_unstable();
+        // 该操作者的、至少有一处效果没能撤销的操作（用来如实统计“到底撤销了多少”）。
+        let mut skipped: HashSet<Seq> = HashSet::new();
+        // 已经为它报告过冲突的对象（第 4 步检查“该操作者创建的对象有没有漏网的”时用）。
+        let mut reported: HashSet<Ino> = HashSet::new();
 
         // ── 1. 内容 / 属性 ──
         // 规则：看“现在的内容是谁写出来的”。
-        //   - 是别人（在我们之后）写的 → 我们的改动已被覆盖在下面，撤销会毁掉别人的工作：冲突，跳过；
-        //   - 是我们写的 → 回退到“我们这一串连续改动开始之前”的那个版本。
+        //   - 是别人（在我们之后）写的 → 我们的改动已被覆盖在下面，撤销会毁掉别人的工作：不动；
+        //   - 是我们写的 → 回退到“我们这一串连续改动开始之前”的那个版本（别人留下的最后状态）。
+        // 两种情况下，压在别人版本下面的、我们更早的改动都撤销不了：如实报告。
         for ino in &inos {
             let inode = &st.inodes[ino];
             let vs = &inode.versions;
-            if is_ours(vs[0].seq) {
-                continue; // 这个 inode 本身就是它创建的，由下面的名字处理
-            }
+            let ours = |i: usize| is_ours(vs[i].seq);
             let differs = |i: usize| vs[i].data_differs(&vs[i - 1]);
+            let created = ours(0);
+            let foreign = (1..vs.len()).find(|&i| !ours(i) && differs(i));
+            if created && !(foreign.is_some() && alive(*ino)) {
+                continue; // 从头到尾只有该操作者动过它（或者它已经不在了）：整个对象交给下面的名字规则
+            }
             let Some(last) = (1..vs.len()).rev().find(|&i| differs(i)) else { continue };
-            if !is_ours(vs[last].seq) {
-                if (1..last).any(|i| is_ours(vs[i].seq) && differs(i)) {
-                    plan.conflicts.push((st.path_of(*ino, None), format!("之后又被 {} 修改（@{}），已跳过", actor_name(vs[last].seq), vs[last].seq)));
+            // 末尾那一串属于我们的改动从哪里开始。现在的内容是别人写的 → 这一串是空的（first = last + 1）。
+            let mut first = last + 1;
+            if ours(last) {
+                first = last;
+                // 向前越过我们自己的改动（以及不改变内容的版本），找到这一串改动的起点。
+                while first > 1 && (ours(first - 1) || !differs(first - 1)) {
+                    first -= 1;
                 }
-                continue;
             }
-            // 向前越过我们自己的改动（以及不改变内容的版本），找到这一串改动的起点。
-            let mut first = last;
-            while first > 1 && (is_ours(vs[first - 1].seq) || !differs(first - 1)) {
-                first -= 1;
+            // 撤销之后的内容 = vs[base]：别人留下的最后状态，或者我们动它之前的状态。
+            let base = first - 1;
+            let buried: Vec<usize> = (1..base).filter(|&i| ours(i) && differs(i)).collect();
+            let path = st.path_of(*ino, None);
+            if created {
+                // 这个对象是该操作者创建的，但别人已经在里面留下了自己的工作：对象必须保留。
+                let who = vs[foreign.unwrap_or(last)].seq;
+                plan.conflicts.push((path.clone(), format!("由该操作者创建，但之后被 {} 修改过（@{who}），已保留", actor_name(who))));
+                skipped.insert(vs[0].seq);
+                skipped.extend(buried.iter().map(|&i| vs[i].seq));
+                reported.insert(*ino);
+            } else if let Some(&i0) = buried.first() {
+                // 只有“我们第一次动它之前”和“撤销之后”不一样（按值比较），才说明我们的改动还留在里面；
+                // 别人已经把它改回了原样的，没有什么可报告的。
+                let (now, then) = (&vs[base], &vs[i0 - 1]);
+                let same = now.size == then.size
+                    && now.attr.mode == then.attr.mode
+                    && now.attr.uid == then.attr.uid
+                    && now.attr.gid == then.attr.gid
+                    && Self::content_equal(&now.content, &then.content);
+                if !same {
+                    let why = if first <= last {
+                        let b = (i0 + 1..=base).find(|&i| !ours(i) && differs(i)).unwrap_or(base);
+                        format!(
+                            "更早的修改（@{}）已被 {} 的修改（@{}）盖在下面，未撤销；只撤销了 @{} 之后的部分",
+                            vs[i0].seq,
+                            actor_name(vs[b].seq),
+                            vs[b].seq,
+                            vs[base].seq
+                        )
+                    } else {
+                        format!("之后又被 {} 修改（@{}），已跳过", actor_name(vs[last].seq), vs[last].seq)
+                    };
+                    plan.conflicts.push((path.clone(), why));
+                    skipped.extend(buried.iter().map(|&i| vs[i].seq));
+                    reported.insert(*ino);
+                }
             }
-            let (base, cur) = (&vs[first - 1], vs.last().unwrap());
-            if cur.data_differs(base) {
-                plan.reverts.push((*ino, base.seq));
+            let cur = vs.last().unwrap();
+            if first <= last && cur.data_differs(&vs[base]) {
+                plan.reverts.push((*ino, vs[base].seq));
                 plan.changes.push(Change {
-                    path: st.path_of(*ino, None),
+                    path,
                     change: ChangeKind::Modified,
                     kind: inode.kind,
                     from_path: None,
                     size_from: cur.size,
-                    size_to: base.size,
+                    size_to: vs[base].size,
                     ino: *ino,
                 });
             }
@@ -613,31 +672,56 @@ impl Fs {
                     hist.push((e.ino, e.born, SEQ_LIVE));
                     e.ino
                 });
-                // 同样的规则用在名字上：这个名字最后一次变动是别人做的 → 冲突；
-                // 是我们做的 → 回到我们这一串连续变动开始之前的绑定。
                 let mut events: Vec<Seq> = hist.iter().flat_map(|b| [b.1, b.2]).filter(|s| *s != SEQ_LIVE).collect();
                 events.sort_unstable();
                 events.dedup();
                 if !events.iter().any(|s| is_ours(*s)) {
                     continue;
                 }
-                let last = *events.last().unwrap();
+                // 某个事件发生之前，这个名字绑定着谁；以及那时它的路径。
+                let bound_before = |e: Seq| hist.iter().find(|b| b.1 < e && b.2 >= e).map(|b| b.0);
+                let path_then = |e: Seq| join_path(st.path_of(*dino, Some(e.saturating_sub(1))).trim_end_matches(" (deleted)"), name);
+                // 同样的规则用在名字上：末尾那一串属于我们的变动可以撤销，回到别人最后留下的绑定；
+                // 最后一次变动是别人做的 → 这一串是空的，名字保持现状。
                 let run = events.iter().rev().take_while(|s| is_ours(**s)).count();
-                let first = events[events.len() - run.max(1)];
-                let then_path = join_path(st.path_of(*dino, Some(first.saturating_sub(1))).trim_end_matches(" (deleted)"), name);
-                if !is_ours(last) {
-                    plan.conflicts.push((then_path, format!("之后又被 {} 改动（@{last}），已跳过", actor_name(last))));
-                    continue;
+                let (kept, tail) = events.split_at(events.len() - run);
+                let after = match tail.first() {
+                    Some(&first) => bound_before(first),
+                    None => cur,
+                };
+                // 压在别人的变动下面的、我们更早的变动。绑定是整体替换的，所以我们“绑上去”的东西不会残留在这个名字上；
+                // 残留的只可能是“被我们从这里拿走的对象没有回来”。
+                let buried: Vec<Seq> = kept.iter().copied().filter(|s| is_ours(*s)).collect();
+                if let Some(&e0) = buried.first() {
+                    let was = bound_before(e0);
+                    if was.is_some() && was != after {
+                        let by = kept.iter().copied().find(|s| *s > e0 && !is_ours(*s)).unwrap_or(e0);
+                        let why = if tail.is_empty() {
+                            format!("之后又被 {} 改动（@{by}），已跳过", actor_name(by))
+                        } else {
+                            format!("更早的改动（@{e0}）已被 {} 的改动（@{by}）盖在下面，未撤销", actor_name(by))
+                        };
+                        plan.conflicts.push((path_then(e0), why));
+                        skipped.extend(buried.iter().copied());
+                        reported.extend(was);
+                    }
                 }
-                let base = hist.iter().find(|b| b.1 < first && b.2 >= first).map(|b| b.0);
-                if cur == base {
+                let Some(&first) = tail.first() else { continue };
+                if cur == after {
                     continue;
                 }
                 if let Some(c) = cur {
-                    removals.push(NameOp { dir: *dino, name: name.clone(), ino: c, path: join_path(&st.path_of(*dino, None), name), active: true });
+                    removals.push(NameOp {
+                        dir: *dino,
+                        name: name.clone(),
+                        ino: c,
+                        path: join_path(&st.path_of(*dino, None), name),
+                        seqs: tail.to_vec(),
+                        active: true,
+                    });
                 }
-                if let Some(b) = base {
-                    plan.binds.push(NameOp { dir: *dino, name: name.clone(), ino: b, path: then_path, active: true });
+                if let Some(b) = after {
+                    plan.binds.push(NameOp { dir: *dino, name: name.clone(), ino: b, path: path_then(first), seqs: tail.to_vec(), active: true });
                 }
             }
         }
@@ -655,11 +739,17 @@ impl Fs {
             let extra_link = inode.kind != Kind::Dir && inode.links.iter().any(|l| l.died == SEQ_LIVE && !removed_names.contains(&(l.parent, l.name.clone())));
             if created_by_us {
                 if let Some(seq) = touched_by_others(r.ino) {
-                    plan.conflicts.push((r.path.clone(), format!("由该操作者创建，但之后被 {} 修改过（@{seq}），已保留", actor_name(seq))));
+                    // 第 1 步已经为这个对象报告过的，不再重复。
+                    if reported.insert(r.ino) {
+                        plan.conflicts.push((r.path.clone(), format!("由该操作者创建，但之后被 {} 修改过（@{seq}），已保留", actor_name(seq))));
+                    }
+                    skipped.extend(r.seqs.iter().copied());
                     continue;
                 }
             } else if !extra_link {
                 plan.conflicts.push((r.path.clone(), "它原来的位置已被其他操作者改动，无法搬回，保留在当前位置".to_string()));
+                skipped.extend(r.seqs.iter().copied());
+                reported.insert(r.ino);
                 continue;
             }
             plan.dels.push(r);
@@ -684,26 +774,51 @@ impl Fs {
                         d.active = false;
                         changed = true;
                         plan.conflicts.push((d.path.clone(), "目录里还有其他操作者创建的内容，已保留".to_string()));
+                        skipped.extend(d.seqs.iter().copied());
+                        reported.insert(d.ino);
                     }
                 }
             }
-            // (b) 要恢复的绑定：名字得空出来、父目录得还在、目录不能同时出现在两处。
+            // (b) 要恢复的绑定：名字得空出来、父目录得还在、对象不能因此多出一个名字。
+            // 每个对象在计划执行之后会有多少个名字：现有的 − 要摘掉的 + 要挂回的。
+            let mut links_after: HashMap<Ino, i64> = HashMap::new();
+            for o in plan.binds.iter().filter(|o| o.active) {
+                *links_after.entry(o.ino).or_insert_with(|| st.inodes[&o.ino].links.iter().filter(|l| l.died == SEQ_LIVE).count() as i64) += 1;
+            }
+            for o in plan.dels.iter().chain(plan.unbinds.iter()).filter(|o| o.active) {
+                if let Some(n) = links_after.get_mut(&o.ino) {
+                    *n -= 1;
+                }
+            }
             for b in plan.binds.iter_mut().filter(|o| o.active) {
                 let occupied = st.lookup(b.dir, &b.name, None).is_ok() && !is_vacated(b.dir, &b.name);
                 let parent_ok = (alive(b.dir) && !deleted.contains(&b.dir)) || bound.contains(&b.dir);
-                let dir_elsewhere = st.inodes[&b.ino].kind == Kind::Dir && alive(b.ino) && !unbound.contains(&b.ino);
+                let inode = &st.inodes[&b.ino];
+                let dir_elsewhere = inode.kind == Kind::Dir && alive(b.ino) && !unbound.contains(&b.ino);
+                // 我们把它从这里拿走之后，别人又把它挪去了别处：它现在的名字不归我们管。再把它挂回这里，
+                // 它就同时出现在两个地方（多出一个硬链接）—— 一个历史上从未有过的状态。留在别人放的地方。
+                let first = b.seqs.first().copied().unwrap_or(0);
+                let links_then = inode.links.iter().filter(|l| l.born < first && l.died >= first).count() as i64;
+                let extra_name = inode.kind != Kind::Dir && links_after.get(&b.ino).copied().unwrap_or(0) > links_then;
                 let why = if occupied {
-                    "这个名字已被占用，无法放回"
+                    "这个名字已被占用，无法放回".to_string()
                 } else if !parent_ok {
-                    "父目录已不存在，无法放回"
+                    "父目录已不存在，无法放回".to_string()
                 } else if dir_elsewhere {
-                    "该目录已存在于别处，无法放回"
+                    "该目录已存在于别处，无法放回".to_string()
+                } else if extra_name {
+                    format!("已被其他操作者移到别处（{}），保留在那里", st.path_of(b.ino, None))
                 } else {
                     continue;
                 };
+                if let Some(n) = links_after.get_mut(&b.ino) {
+                    *n -= 1;
+                }
                 b.active = false;
                 changed = true;
-                plan.conflicts.push((b.path.clone(), why.to_string()));
+                plan.conflicts.push((b.path.clone(), why));
+                skipped.extend(b.seqs.iter().copied());
+                reported.insert(b.ino);
             }
             // (c) 挂不回去的对象就不要摘下来。
             let still_bound: HashSet<Ino> = plan.binds.iter().filter(|o| o.active).map(|o| o.ino).collect();
@@ -711,6 +826,7 @@ impl Fs {
                 if !still_bound.contains(&u.ino) {
                     u.active = false;
                     changed = true;
+                    skipped.extend(u.seqs.iter().copied());
                 }
             }
             if !changed {
@@ -720,6 +836,25 @@ impl Fs {
         plan.dels.retain(|o| o.active);
         plan.unbinds.retain(|o| o.active);
         plan.binds.retain(|o| o.active);
+
+        // ── 4. 兜底：该操作者创建的对象，撤销之后如果还在，一定要有个说法 ──
+        // 上面的规则只处理“我们动过的名字”。如果别人给我们创建的对象另起了一个名字（改名、硬链接），
+        // 那个名字不归我们管，对象就会留下来 —— 这没有错，但必须告诉用户。
+        let vacated: HashSet<(Ino, &[u8])> = plan.dels.iter().chain(plan.unbinds.iter()).map(|o| (o.dir, &o.name[..])).collect();
+        let rebound: HashSet<Ino> = plan.binds.iter().map(|o| o.ino).collect();
+        for ino in &inos {
+            let inode = &st.inodes[ino];
+            if !is_ours(inode.versions[0].seq) {
+                continue;
+            }
+            let survives = rebound.contains(ino) || inode.links.iter().any(|l| l.died == SEQ_LIVE && !vacated.contains(&(l.parent, &l.name[..])));
+            if survives && reported.insert(*ino) {
+                plan.conflicts.push((st.path_of(*ino, None), "由该操作者创建，但其他操作者给了它别的名字（改名或硬链接），已保留".to_string()));
+                skipped.extend(inode.versions.iter().map(|v| v.seq).filter(|s| is_ours(*s)));
+            }
+        }
+        plan.skipped_ops = skipped.len() as u64;
+        plan.undone_ops = total_ops.saturating_sub(plan.skipped_ops);
 
         // 汇总将要发生的改动（同一个 inode 一摘一挂 = 改名回去）。
         let mut raw: Vec<Change> = Vec::new();
@@ -759,11 +894,14 @@ struct NameOp {
     ino: Ino,
     /// 展示用的路径。
     path: String,
+    /// 这个动作是为了撤销哪些操作（该操作者在这个名字上的末尾那一串变动）。
+    seqs: Vec<Seq>,
     active: bool,
 }
 
 struct UndoPlan {
     undone_ops: u64,
+    skipped_ops: u64,
     /// 内容回退：(inode, 基准版本的 seq)。
     reverts: Vec<(Ino, Seq)>,
     /// 摘下来、随后会挂回别处的绑定。

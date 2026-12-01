@@ -134,7 +134,7 @@ rewind gc --keep 7d                                        只保留最近一段
 | 内容寻址块仓库 | 只追加的段文件 + CRC + 内存索引 + CLOCK 缓存 + 日志结构式的段清理。 | [`chunkstore.rs`](crates/rewind-core/src/chunkstore.rs) |
 | 事务日志 | 每个操作是一个带全局序号的事务；崩溃后重放，恢复出的状态一定是已提交历史的一个前缀。 | [`journal.rs`](crates/rewind-core/src/journal.rs) [`gc.rs`](crates/rewind-core/src/gc.rs) |
 | 时间旅行 | diff 是两个时刻视角的归并遍历；restore / undo 只让新版本引用旧块，恢复 1 GB 和 1 KB 一样快；undo 遇到别人后来改过的对象就报告冲突并跳过。 | [`timetravel.rs`](crates/rewind-core/src/timetravel.rs) |
-| Guardian | 写入内容的熵、与上一版本的共享率、文件类型是否丢失、涉及文件数与速率 → 评分 → 熔断。 | [`guardian.rs`](crates/rewind-core/src/guardian.rs) |
+| Guardian | 写入内容的熵、与上一版本的共享率、文件类型是否丢失、涉及文件数与速率 → 评分 → 熔断。评分沿“作业 → 启动它的作业 → 进程树的顶”逐层累计，把一次批量改写拆给许多进程也躲不过去。 | [`guardian.rs`](crates/rewind-core/src/guardian.rs) |
 | 进程归因 | 处理请求时读 `/proc/<pid>`，沿父进程链登记成进程树；登录 shell 直接启动的每条命令是一个“作业”。 | [`shared.rs`](crates/rewind-fuse/src/shared.rs) |
 
 设计规格与接口契约见 [`docs/SPEC.md`](docs/SPEC.md)；更多原理图在 [`assets/figures/`](assets/figures)。
@@ -142,17 +142,18 @@ rewind gc --keep 7d                                        只保留最近一段
 ## 测试
 
 ```bash
-cargo test -p rewind-core            # 内核：57 项，约 10 秒
-bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（40 项）
+cargo test -p rewind-core            # 内核：81 项，约 10 秒
+bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（52 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
 
 | 类别 | 做法 |
 |---|---|
 | 基于模型的测试 | 随机操作序列同时作用于内核与一个“路径 → 内容”的参考模型；不仅比较“现在”，还比较**历史上的每一个时刻**。 |
-| 恢复与撤销 | 把任意子树恢复到任意时刻，该路径之下与当时完全一致、之外丝毫不动；两个操作者交错操作后撤销其中一个。 |
+| 恢复与撤销 | 把任意子树恢复到任意时刻，该路径之下与当时完全一致、之外丝毫不动；两个操作者交错操作后撤销其中一个：互不相干时结果与“只有另一个人做过事”逐字节相同，改到同一个文件时绝不拼出历史上不存在的状态，撤不了的部分逐项报告。 |
+| 数据损坏 | 翻转段文件里的任意一个字节：读到的要么是原来的内容、要么是 `EIO`，绝不是错的数据；损坏只影响它所在的那一个块；相同内容再次写入即自愈。 |
 | 故障注入 | 模拟任意一次写入途中掉电（未 fsync 的数据可能只落下一部分，文件之间没有先后保证），在 240 个随机掉电点上验证：恢复结果是已提交历史的前缀、已 fsync 的数据不丢、历史完好、恢复后可继续使用。 |
-| 真实挂载 | 基本操作、三个核心场景、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
+| 真实挂载 | 基本操作、三个核心场景、Guardian 在三种启动方式下（单个作业、每个文件一个进程的脚本、在交互式 shell 里敲的循环）都能熔断并回滚、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
 | 独立评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
 
 <!-- BENCH:START -->
@@ -165,7 +166,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 - **不开 writeback cache**：开启后内核把自己当作文件大小与 mtime 的唯一权威（Linux `fuse_get_cache_mask`），而倒带恰恰要在内核背后改文件；并且写请求里的 pid 不再是真正的写入进程。代价是每个 `write()` 一次往返，小块写入较慢。
 - **元数据与块索引常驻内存**，由日志与检查点持久化；历史越长占用越大，用 `rewind gc` 回收。
 - **未实现**：扩展属性、POSIX ACL、`O_TMPFILE`、打洞与 `SEEK_HOLE`；文件锁由内核在本地处理。
-- **Guardian 是统计方法**，会有误报与漏报：带合法压缩头的高熵内容不计分，慢速或只改一小部分的破坏可能检测不到。它的作用是把损失限制在最初几个文件之内；“不丢数据”的保证来自版本历史本身。
+- **Guardian 是统计方法**，会有误报与漏报：带合法压缩头的高熵内容不计分，慢速或只改一小部分的破坏可能检测不到；在交互式 shell 里直接敲的循环触发时，熔断的是这个 shell（放行或换一个终端即可继续）。它的作用是把损失限制在最初几个文件之内；“不丢数据”的保证来自版本历史本身。
 - 只观察经过本挂载点的操作；数据目录本身需要用常规手段保护。
 
 ## 仓库结构
