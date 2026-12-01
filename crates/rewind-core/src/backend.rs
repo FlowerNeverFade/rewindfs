@@ -28,10 +28,13 @@ pub trait Backend: Send + Sync {
     fn len(&self, name: &str) -> Result<u64> {
         Ok(self.list()?.into_iter().find(|(n, _)| n == name).map(|(_, l)| l).unwrap_or(0))
     }
+    /// 读出整个对象；对象不存在时返回空。
     fn read_all(&self, name: &str) -> Result<Vec<u8>> {
         let len = self.len(name)? as usize;
         let mut buf = vec![0u8; len];
-        self.read_at(name, 0, &mut buf)?;
+        if len > 0 {
+            self.read_at(name, 0, &mut buf)?;
+        }
         Ok(buf)
     }
 }
@@ -167,19 +170,30 @@ impl FaultyBackend {
         }
         MemBackend::from_snapshot(out)
     }
-    fn tick(st: &mut FaultyState) -> bool {
+    fn tick(st: &mut FaultyState) -> Tick {
         if st.crashed {
-            return false;
+            return Tick::Dropped;
         }
         st.writes += 1;
         if let Some(n) = st.crash_after {
             if st.writes >= n {
                 st.crashed = true;
-                return false;
+                return Tick::Torn;
             }
         }
-        true
+        Tick::Ok
     }
+}
+
+/// 一次写入在“掉电时间线”上的位置。
+#[derive(PartialEq)]
+enum Tick {
+    /// 掉电之前：正常写入。
+    Ok,
+    /// 正是这次写入的途中掉电：可能只落下去一部分。
+    Torn,
+    /// 掉电之后：什么都不会再写下去。
+    Dropped,
 }
 
 fn next_rand(state: &mut u64) -> u64 {
@@ -209,23 +223,20 @@ impl Backend for FaultyBackend {
     }
     fn append(&self, name: &str, data: &[u8]) -> Result<u64> {
         let mut st = self.inner.lock().unwrap();
-        if !Self::tick(&mut st) {
-            // 掉电瞬间：这次写入可能只落下去一部分（撕裂写）。
-            let r = next_rand(&mut st.rng);
-            let part = (r % (data.len() as u64 + 1)) as usize;
-            let f = st.files.entry(name.to_string()).or_default();
-            let off = f.data.len() as u64;
-            f.data.extend_from_slice(&data[..part]);
-            return Ok(off);
-        }
+        let part = match Self::tick(&mut st) {
+            Tick::Ok => data.len(),
+            // 撕裂写：这次写入只落下去任意长度的一个前缀。
+            Tick::Torn => (next_rand(&mut st.rng) % (data.len() as u64 + 1)) as usize,
+            Tick::Dropped => 0,
+        };
         let f = st.files.entry(name.to_string()).or_default();
         let off = f.data.len() as u64;
-        f.data.extend_from_slice(data);
+        f.data.extend_from_slice(&data[..part]);
         Ok(off)
     }
     fn put(&self, name: &str, data: &[u8]) -> Result<()> {
         let mut st = self.inner.lock().unwrap();
-        if !Self::tick(&mut st) {
+        if Self::tick(&mut st) != Tick::Ok {
             return Ok(()); // rename 是原子的：要么旧内容，要么新内容
         }
         st.files.insert(name.to_string(), FaultyFile { data: data.to_vec(), durable: data.len() });
@@ -233,7 +244,7 @@ impl Backend for FaultyBackend {
     }
     fn truncate(&self, name: &str, len: u64) -> Result<()> {
         let mut st = self.inner.lock().unwrap();
-        if !Self::tick(&mut st) {
+        if Self::tick(&mut st) != Tick::Ok {
             return Ok(());
         }
         if let Some(f) = st.files.get_mut(name) {
@@ -244,7 +255,7 @@ impl Backend for FaultyBackend {
     }
     fn remove(&self, name: &str) -> Result<()> {
         let mut st = self.inner.lock().unwrap();
-        if !Self::tick(&mut st) {
+        if Self::tick(&mut st) != Tick::Ok {
             return Ok(());
         }
         st.files.remove(name);

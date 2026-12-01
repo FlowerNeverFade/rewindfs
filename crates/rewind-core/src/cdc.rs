@@ -34,8 +34,13 @@ impl ChunkParams {
     pub const DEFAULT: ChunkParams = ChunkParams { min: 4 * 1024, avg: 16 * 1024, max: 64 * 1024 };
 
     pub fn new(min: usize, avg: usize, max: usize) -> ChunkParams {
-        assert!(min >= 64 && min <= avg && avg <= max && avg.is_power_of_two());
-        ChunkParams { min, avg, max }
+        ChunkParams::checked(min, avg, max).expect("invalid chunk parameters")
+    }
+
+    /// 参数必须满足 `1 ≤ min ≤ avg ≤ max ≤ 16 MiB`，且 `avg` 是不小于 8 的 2 的幂
+    /// （归一化分块要用 `log2(avg) ± 2` 位的掩码）。
+    pub fn checked(min: usize, avg: usize, max: usize) -> Option<ChunkParams> {
+        (min >= 1 && min <= avg && avg <= max && max <= 16 << 20 && avg >= 8 && avg.is_power_of_two()).then_some(ChunkParams { min, avg, max })
     }
 }
 

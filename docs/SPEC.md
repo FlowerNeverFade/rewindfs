@@ -19,7 +19,7 @@ rewindfs/
 │   ├── rewind-core/           # 纯 Rust 内核，无 OS 依赖，#![forbid(unsafe_code)]，可编译到 wasm32
 │   ├── rewind-fuse/           # fuser 适配层 + 守护进程 + HTTP API + CLI（二进制名 rewind）
 │   ├── rewind-wasm/           # 内核的 WebAssembly 导出（浏览器演示用）
-│   └── rewind-bench/          # 基准与负载生成（含勒索软件模拟器）
+│   └── rewind-bench/          # 测试与评测工具集（负载生成、FUSE 透传对照组、差分测试）
 ├── web/                       # 展示网页 + 实时仪表盘（同一套前端，两种驱动）
 ├── bench/                     # 评测脚本与结果（results/*.json|csv，图表）
 ├── docs/                      # SPEC / BRAND / 设计文档
@@ -244,6 +244,46 @@ WASM 模式下始终可用；实时模式下默认拒绝（`EPERM`），因为�
 
 `ENOENT` `EEXIST` `ENOTDIR` `EISDIR` `ENOTEMPTY` `EINVAL` `EROFS` `EPERM` `ENOSPC` `EIO` `ESTALE`（历史已被 GC）`ENAMETOOLONG`。
 
+### 4.6 实现补充（以内核实际行为为准，M1 定稿）
+
+内核实现过程中对第 4 节做了以下**向后兼容的补充**（没有删改任何已有字段）：
+
+| 位置 | 补充 |
+|---|---|
+| `info` | 结果多一个 `horizon_seq`：早于它的历史已被 GC 回收，访问会得到 `ESTALE` |
+| `Actor` | 多一个 `root: number` —— 所属“作业”的根。Guardian 以作业为单位评分与熔断；`frozen` / `score` 反映的是整个作业的状态 |
+| `versions` | 结果多 `kind`（inode 类型）与 `actors`（涉及的操作者表，同 `log`）；`path` 已不存在时，会回到操作日志里最后一次出现该路径的 inode，因此可以直接查询已删除文件的版本 |
+| `chunks` | 结果多 `total_chunks` 与 `truncated`（最多返回 4096 个块） |
+| `timeline` | 可选参数 `by: "time" \| "seq"`（默认 `"time"`：按墙上时间等分；`"seq"`：每个桶的操作数相同）。空桶的 `seq_start = seq_end + 1` |
+| `restore` / `tag` / `fs.*` | 都接受可选的 `actor`（缺省为环境的默认操作者） |
+| `gc` | 结果多 `pruned_inodes` 与 `dry_run` |
+| `sim.reset` | 可选参数 `chunk: {min, avg, max}`；结果多 `actor`（“当前用户”的操作者编号，之后 `fs.*` 缺省以它的身份执行） |
+| `sim.actor` | 可选参数 `exe`。作业归属与真实挂载一致：父进程是顶层 shell（没有父进程的操作者）时，新操作者自成一个作业；否则并入父进程所在的作业 |
+| `fs.mv` | 目标是已存在的目录时移动到它里面（同 `mv` 命令）；结果多 `to`（最终路径） |
+| `fs.write` | `text` 与 `base64` 都缺省时写入空内容（相当于 `touch` + 截断） |
+
+新增方法：
+
+| method | params | result |
+|---|---|---|
+| `cdc.split`（只读，纯函数） | `{text?\|base64?, fixed?:number, min?, avg?, max?}` | `{size, chunks:[{offset, len, hash}]}` —— 对一段数据做分块而不触碰文件系统。给了 `fixed` 就按定长切，否则按内容定义分块（参数缺省取当前文件系统的配置）。“定长 vs 内容定义”的互动演示用它 |
+| `fsck`（只读） | `{data?:boolean}` | `{ok, inodes, versions, chunks_checked, errors:string[]}` —— 元数据一致性检查；`data=true` 时逐块校验 CRC 并重算 BLAKE3 |
+| `actor.label` | `{actor, label}` | `{ok:true}` —— 给操作者起会话名（`rewind run --name`） |
+| `checkpoint` / `sync` | `{}` | `{ok:true}` |
+
+行为说明（前端做场景演示时会用到）：
+
+- **熔断发生在提交之后**：触发告警的那次写入本身会成功，被冻结的是该作业**之后**的所有变更
+  （`EROFS`，消息形如 `actor frozen by guardian (alert #N)`）。默认配置下（阈值 8、至少 5 个文件），
+  “整体覆写成高熵内容”每个文件计 3 分（外加改名 0.5 分），因此在第 5 个文件处熔断。
+- **`guardian.rollback` 之后作业仍处于冻结状态**（告警状态变为 `rolled_back`），需要 `guardian.release` 才能恢复写入。
+- **“批量删除”只提示、不冻结**（`kind: "mass_delete"`，`state` 直接是 `released`）：`rm -rf` 是正常操作，而且删掉的都找得回来。
+- 带有合法容器头部（gzip / zip / png …）的高熵内容不计分 —— 避免把“批量压缩”误判。
+- `restore` / `undo` 只复制引用、不复制数据：对应操作的 `new_bytes` 恒为 0。
+- 未提交的写缓冲对 API 不可见：真实挂载时，API 看到的是已提交（close / fsync / 超时之后）的状态。
+- 演示（WASM）使用较小的分块参数 **256 B / 1 KiB / 4 KiB**，这样几 KB 的示例文件也能看到多个数据块；
+  真实挂载的默认值是 4 KiB / 16 KiB / 64 KiB。页面上显示的参数请取自 `info.config`。
+
 ## 5. WebAssembly 接口（浏览器演示）
 
 产物：`web/public/rewind_core.wasm`（由主会话构建后放入；约 300–600 KB）。无 wasm-bindgen，纯 C ABI：
@@ -337,7 +377,7 @@ rewind fsck <store>
 - **性能**：顺序读写吞吐、随机读写、元数据操作（create/stat/unlink）、真实负载耗时；对比 原生文件系统 / 纯 FUSE 透传 / RewindFS。
 - **空间**：多版本源码树与大文件修改场景下的去重率、压缩率；定长分块 vs FastCDC 的对比。
 - **时间旅行**：快照为 O(1)（无显式快照操作）；不同规模下 restore / undo 的耗时。
-- **Guardian**：多种勒索模拟（原地加密 / 加密后删除原文件 / 改扩展名 / 多进程 / 间歇加密）的检测时延与“被加密文件数 → 最终丢失文件数（应为 0）”；良性负载（编译、解压、git、gzip）的误报情况。
+- **Guardian（异常写入检测）**：用合成负载（在沙箱测试目录里把测试文件批量覆写成随机字节）检验告警时延、冻结前受影响的文件数，以及回滚后的最终丢失文件数（应为 0）；用良性负载（编译、解压、git、gzip）检验误报情况；如实报告检测不到的情形。
 
 ## 8. 并行协作约定
 

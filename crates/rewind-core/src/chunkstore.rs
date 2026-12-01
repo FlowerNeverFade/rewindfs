@@ -629,7 +629,7 @@ mod tests {
         let be = Arc::new(MemBackend::new());
         let s = store(be.clone(), 4096);
         let a = vec![b'a'; 5000];
-        let b: Vec<u8> = (0..9000u32).map(|i| (i * 2654435761u32 >> 24) as u8).collect();
+        let b: Vec<u8> = (0..9000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
         let (ha, hb) = (Hash::of(&a), Hash::of(&b));
         let st = s.put_batch(&[(ha, &a), (hb, &b), (ha, &a)]).unwrap();
         assert_eq!(st.new_chunks, 2);

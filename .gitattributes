@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.wasm binary
+*.woff2 binary
+*.mp4 binary
+*.docx binary
+*.pptx binary
+*.pdf binary
+*.cast text eol=lf

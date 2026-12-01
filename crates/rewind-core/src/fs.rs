@@ -1,0 +1,951 @@
+//! 文件系统引擎：把块仓库、元数据状态机、事务日志和 Guardian 组装成一个文件系统。
+//!
+//! # 并发模型
+//!
+//! - **读**（`lookup` / `stat` / `readdir` / `read` …）只需要 `&self`，可以任意并行；
+//! - **写**分两步：
+//!   1. [`Fs::prepare_write`]（`&self`）：重分块、算哈希、压缩、把新块追加进段文件 ——
+//!      所有耗时的工作都在这一步，多个文件、同一文件的多个逻辑区都可以并行；
+//!   2. [`Fs::commit_write`]（`&mut self`）：检查“基于的版本”没变（乐观并发），
+//!      然后只做一次元数据更新和一条日志追加，微秒级。
+//!
+//! 宿主（FUSE 适配层）用一把读写锁包住 `Fs`：第 1 步拿读锁，第 2 步拿写锁。
+//! 于是耗时的数据处理从不阻塞别的请求，真正互斥的只有极短的提交。
+//!
+//! # 事务
+//!
+//! 每个修改操作都经过 [`Fs::txn`]：先全部校验，再逐条执行原语（同时记录下来），
+//! 最后把整个事务追加进日志。日志写入失败时文件系统转为只读（与 ext4 的
+//! `errors=remount-ro` 同理），避免内存状态与磁盘状态分叉。
+
+use crate::backend::Backend;
+use crate::cdc::ChunkParams;
+use crate::chunkstore::{ChunkStore, StoreOptions};
+use crate::entropy::{sniff, Magic};
+use crate::guardian::{AlertState, GuardConfig, GuardMode, Guardian, Observation};
+use crate::journal::{self, JRec, Journal};
+use crate::state::*;
+use crate::types::*;
+use crate::wbuf::{rechunk_region, WriteBuf};
+use crate::REGION_SIZE;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub chunk: ChunkParams,
+    pub compress: bool,
+    pub cache_bytes: usize,
+    pub segment_max: u64,
+    /// 提交时用于并行处理逻辑区的线程数。
+    pub threads: usize,
+    pub guard_mode: GuardMode,
+    pub guard: GuardConfig,
+    /// 新建文件系统时根目录的属主。
+    pub root_uid: u32,
+    pub root_gid: u32,
+    /// 本地时区相对 UTC 的偏移（秒），用于解析 `16:30`、`2026-12-01T16:00` 这类不带时区的时刻。
+    pub tz_offset_secs: i32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            chunk: ChunkParams::DEFAULT,
+            compress: true,
+            cache_bytes: 256 << 20,
+            segment_max: 256 << 20,
+            threads: 4,
+            guard_mode: GuardMode::Freeze,
+            guard: GuardConfig::default(),
+            root_uid: 0,
+            root_gid: 0,
+            tz_offset_secs: 8 * 3600,
+        }
+    }
+}
+
+/// `stat` 的结果。
+#[derive(Clone, Copy, Debug)]
+pub struct Stat {
+    pub ino: Ino,
+    pub kind: Kind,
+    pub size: u64,
+    pub nlink: u32,
+    pub attr: Attr,
+    /// 该 inode 的版本数。
+    pub versions: u32,
+    /// 这个状态所属版本的 seq。
+    pub seq: Seq,
+}
+
+#[derive(Clone, Debug)]
+pub struct DirItem {
+    pub name: Name,
+    pub ino: Ino,
+    pub kind: Kind,
+}
+
+/// [`Fs::prepare_write`] 的产物：新块已经落盘，只差一次元数据提交。
+pub struct Prepared {
+    pub ino: Ino,
+    base: Content,
+    pub size: u64,
+    regions: Vec<(u32, Vec<ChunkRef>)>,
+    pub size_before: u64,
+    pub written: u64,
+    pub new_bytes: u64,
+    pub entropy: Option<f32>,
+    pub shared: Option<f32>,
+    stored_entropy: u8,
+    magic: Magic,
+    old_magic: Magic,
+    old_entropy: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CommitInfo {
+    pub seq: Seq,
+    pub size: u64,
+    pub new_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetAttr {
+    pub mode: Option<u32>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub atime: Option<TimeNs>,
+    pub mtime: Option<TimeNs>,
+}
+
+pub const RENAME_NOREPLACE: u32 = 1;
+pub const RENAME_EXCHANGE: u32 = 2;
+
+pub(crate) struct ObsExtra {
+    pub parent: Ino,
+    pub old_entropy: Option<f32>,
+    pub old_magic: Magic,
+    pub new_magic: Magic,
+    pub replaced: bool,
+}
+
+/// 正在执行的事务。原语一经 `exec` 立即作用于状态并被记录。
+pub(crate) struct Tx<'a> {
+    pub st: &'a mut State,
+    pub head: TxnHead,
+    pub prims: Vec<Prim>,
+    pub sum: Summary,
+    pub inval: Vec<Inval>,
+    pub obs: Option<ObsExtra>,
+}
+
+impl Tx<'_> {
+    pub fn exec(&mut self, p: Prim) -> Result<()> {
+        self.st.apply_prim(&self.head, &p, &mut self.inval)?;
+        self.prims.push(p);
+        Ok(())
+    }
+}
+
+pub struct Fs {
+    pub(crate) st: State,
+    pub(crate) store: ChunkStore,
+    pub(crate) backend: Arc<dyn Backend>,
+    pub(crate) journal: Journal,
+    pub opts: Options,
+    pub guard: Guardian,
+    pub(crate) failed: Option<String>,
+    pub(crate) inval: Vec<Inval>,
+    pub(crate) pending_rollback: Option<u32>,
+}
+
+pub(crate) fn check_name(name: &[u8]) -> Result<()> {
+    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
+        return err(Errno::EINVAL);
+    }
+    if name.len() > NAME_MAX {
+        return err(Errno::ENAMETOOLONG);
+    }
+    Ok(())
+}
+
+pub(crate) fn join_path(dir: &str, name: &[u8]) -> String {
+    let name = String::from_utf8_lossy(name);
+    if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+impl Fs {
+    /// 打开（或新建）一个文件系统。`now` 仅在新建时用作根目录的时间戳。
+    pub fn open(backend: Arc<dyn Backend>, opts: Options, now: TimeNs) -> Result<Fs> {
+        let store = ChunkStore::open(
+            backend.clone(),
+            StoreOptions { compress: opts.compress, segment_max: opts.segment_max, cache_bytes: opts.cache_bytes },
+        )?;
+        let objects = backend.list()?;
+        let epoch = objects
+            .iter()
+            .filter_map(|(n, _)| {
+                journal::parse_epoch(n, "journal-", ".log").or_else(|| journal::parse_epoch(n, "checkpoint-", ".ckpt"))
+            })
+            .max()
+            .unwrap_or(0);
+        let mut guard = Guardian::new(opts.guard_mode, opts.guard);
+        let mut opts = opts;
+        let mut st: Option<State> = None;
+        if objects.iter().any(|(n, _)| *n == journal::checkpoint_name(epoch)) {
+            let (state, chunk, alerts) = crate::gc::load_checkpoint(&*backend, epoch)?;
+            st = Some(state);
+            opts.chunk = chunk;
+            for a in alerts {
+                guard.restore_alert(a);
+            }
+        }
+        let (recs, ends) = Journal::read(&*backend, epoch)?;
+        let mut valid_len = 0u64;
+        'replay: for (i, rec) in recs.iter().enumerate() {
+            match rec {
+                JRec::Genesis { time, uid, gid, region_size, chunk_min, chunk_avg, chunk_max } => {
+                    if *region_size as usize != REGION_SIZE {
+                        return Err(FsError::with(Errno::EINVAL, "store was created with a different region size"));
+                    }
+                    if st.is_none() {
+                        st = Some(State::new(*time, *uid, *gid));
+                        opts.chunk = ChunkParams::new(*chunk_min as usize, *chunk_avg as usize, *chunk_max as usize);
+                    }
+                }
+                JRec::Txn(txn) => {
+                    let Some(s) = st.as_mut() else { break 'replay };
+                    if txn.head.seq <= s.head {
+                        // 已包含在检查点里
+                    } else {
+                        // 日志记录完好，但它引用的块没来得及落盘：从这里起全部丢弃。
+                        for p in &txn.prims {
+                            if let Prim::SetContent { regions, .. } = p {
+                                if regions.iter().flat_map(|(_, c)| c).any(|c| !store.contains(&c.hash)) {
+                                    break 'replay;
+                                }
+                            }
+                        }
+                        s.apply_txn(txn)?;
+                    }
+                }
+                JRec::Actor(a) => {
+                    if let Some(s) = st.as_mut() {
+                        s.add_actor(a.clone());
+                    }
+                }
+                JRec::Alert(a) => guard.restore_alert(a.clone()),
+                JRec::AlertState { id, state } => {
+                    guard.set_alert_state(*id, AlertState::from_u8(*state));
+                }
+            }
+            valid_len = ends[i];
+        }
+        // 检查点切换中途崩溃可能留下上一代的日志 / 检查点：它们已被新检查点完全取代。
+        for (name, _) in &objects {
+            let old = journal::parse_epoch(name, "journal-", ".log").or_else(|| journal::parse_epoch(name, "checkpoint-", ".ckpt"));
+            if old.is_some_and(|e| e < epoch) {
+                backend.remove(name)?;
+            }
+        }
+        let (st, journal) = match st {
+            Some(st) => (st, Journal::open(backend.clone(), epoch, valid_len)?),
+            None => {
+                let mut j = Journal::open(backend.clone(), epoch, 0)?;
+                j.append(&journal::genesis(now, opts.root_uid, opts.root_gid, &opts.chunk))?;
+                (State::new(now, opts.root_uid, opts.root_gid), j)
+            }
+        };
+        Ok(Fs { st, store, backend, journal, opts, guard, failed: None, inval: Vec::new(), pending_rollback: None })
+    }
+
+    /// 纯内存文件系统（测试与浏览器演示用）。
+    pub fn in_memory(opts: Options, now: TimeNs) -> Fs {
+        Fs::open(Arc::new(crate::backend::MemBackend::new()), opts, now).expect("in-memory open cannot fail")
+    }
+
+    pub fn head(&self) -> Seq {
+        self.st.head
+    }
+    pub fn state(&self) -> &State {
+        &self.st
+    }
+    pub fn store(&self) -> &ChunkStore {
+        &self.store
+    }
+    pub fn journal_bytes(&self) -> u64 {
+        self.journal.bytes
+    }
+
+    /// 取走待通知内核失效的缓存项（恢复 / 撤销之后调用）。
+    pub fn take_invalidations(&mut self) -> Vec<Inval> {
+        std::mem::take(&mut self.inval)
+    }
+
+    /// 把数据与日志刷到稳定存储。顺序很重要：**先数据块，后日志** ——
+    /// 日志里的事务引用数据块，反过来会出现“日志说有，块却没了”。
+    pub fn sync(&mut self) -> Result<()> {
+        self.store.sync()?;
+        self.journal.sync()
+    }
+
+    pub(crate) fn check_write(&self, ctx: &Ctx) -> Result<()> {
+        if let Some(msg) = &self.failed {
+            return Err(FsError::with(Errno::EROFS, format!("filesystem is read-only after an I/O error: {msg}")));
+        }
+        let root = self.st.root_of(ctx.actor);
+        if self.guard.is_frozen(root) {
+            let id = self.guard.alert_of(root).unwrap_or(0);
+            return Err(FsError::with(Errno::EROFS, format!("actor frozen by guardian (alert #{id})")));
+        }
+        Ok(())
+    }
+
+    /// 执行一个事务。闭包必须先完成所有校验再调用 `exec`。
+    pub(crate) fn txn<R>(&mut self, ctx: &Ctx, kind: OpKind, f: impl FnOnce(&mut Tx) -> Result<R>) -> Result<(R, Seq)> {
+        self.check_write(ctx)?;
+        let head = TxnHead { seq: self.st.head + 1, time: ctx.now.max(self.st.last_time), actor: ctx.actor, kind };
+        let mut tx = Tx { st: &mut self.st, head, prims: Vec::new(), sum: Summary::new(0, String::new()), inval: Vec::new(), obs: None };
+        let out = match f(&mut tx) {
+            Ok(v) => v,
+            Err(e) => {
+                if !tx.prims.is_empty() {
+                    // 不应发生：事务执行到一半失败，内存状态已不可信。
+                    self.failed = Some(format!("transaction aborted midway: {e}"));
+                }
+                return Err(e);
+            }
+        };
+        let Tx { prims, mut sum, inval, obs, .. } = tx;
+
+        // Guardian 在提交路径上观察这次操作。
+        let mut new_alert = None;
+        if let Some(x) = obs {
+            let root = self.st.root_of(ctx.actor);
+            let verdict = self.guard.observe(&Observation {
+                seq: head.seq,
+                time: head.time,
+                root,
+                kind,
+                ino: sum.ino,
+                parent: x.parent,
+                path: &sum.path,
+                size_before: sum.size_before,
+                size_after: sum.size_after,
+                written: sum.bytes,
+                entropy: entropy_from_u8(sum.entropy),
+                shared: ratio_from_u8(sum.shared),
+                old_entropy: x.old_entropy,
+                old_magic: x.old_magic,
+                new_magic: x.new_magic,
+                replaced: x.replaced,
+            });
+            if verdict.suspicious {
+                sum.flags |= FLAG_SUSPICIOUS;
+            }
+            if verdict.new_alert {
+                new_alert = verdict.alert.clone();
+            }
+            if verdict.rollback {
+                self.pending_rollback = verdict.alert.as_ref().map(|a| a.id);
+            }
+        }
+
+        self.st.finish_txn(&head, &sum);
+        if matches!(kind, OpKind::Restore | OpKind::Undo) {
+            self.inval.extend(inval);
+        }
+        let mut res = self.journal.append(&JRec::Txn(Txn { head, prims, sum }));
+        if let (Ok(()), Some(a)) = (&res, new_alert) {
+            res = self.journal.append(&JRec::Alert(a));
+        }
+        if let Err(e) = res {
+            self.failed = Some(e.message());
+            return Err(e);
+        }
+        Ok((out, head.seq))
+    }
+
+    // ───────────────────────────── 读 ─────────────────────────────
+
+    pub fn lookup(&self, parent: Ino, name: &[u8], at: Option<Seq>) -> Result<Ino> {
+        self.st.lookup(parent, name, at)
+    }
+
+    pub fn stat(&self, ino: Ino, at: Option<Seq>) -> Result<Stat> {
+        let inode = self.st.inode(ino)?;
+        let v = inode.version_at(at).ok_or(FsError::new(Errno::ENOENT))?;
+        Ok(Stat { ino, kind: inode.kind, size: v.size, nlink: v.nlink, attr: v.attr, versions: inode.versions.len() as u32, seq: v.seq })
+    }
+
+    pub fn readdir(&self, ino: Ino, at: Option<Seq>) -> Result<Vec<DirItem>> {
+        let list = self.st.list(ino, at)?;
+        Ok(list
+            .into_iter()
+            .filter_map(|(name, ino)| self.st.inodes.get(&ino).map(|i| DirItem { name, ino, kind: i.kind }))
+            .collect())
+    }
+
+    pub fn readlink(&self, ino: Ino, at: Option<Seq>) -> Result<Arc<[u8]>> {
+        match &self.st.version_at(ino, at)?.content {
+            Content::Symlink(t) => Ok(t.clone()),
+            _ => err(Errno::EINVAL),
+        }
+    }
+
+    /// 读取已提交的文件内容，返回读到的字节数（到文件末尾为止）。
+    pub fn read(&self, ino: Ino, at: Option<Seq>, off: u64, buf: &mut [u8]) -> Result<usize> {
+        let inode = self.st.inode(ino)?;
+        let v = inode.version_at(at).ok_or(FsError::new(Errno::ENOENT))?;
+        let map = match &v.content {
+            Content::File(m) => m,
+            _ if inode.kind == Kind::Dir => return err(Errno::EISDIR),
+            _ => return err(Errno::EINVAL),
+        };
+        if off >= v.size {
+            return Ok(0);
+        }
+        let n = (buf.len() as u64).min(v.size - off) as usize;
+        self.read_map(map, off, &mut buf[..n])?;
+        Ok(n)
+    }
+
+    pub(crate) fn read_map(&self, map: &FileMap, off: u64, buf: &mut [u8]) -> Result<()> {
+        const R: u64 = REGION_SIZE as u64;
+        buf.fill(0);
+        let end = off + buf.len() as u64;
+        let mut pos = off;
+        while pos < end {
+            let ri = (pos / R) as usize;
+            let rstart = ri as u64 * R;
+            let rend = end.min(rstart + R);
+            if let Some(Some(region)) = map.regions.get(ri) {
+                let stop = ((rend - rstart) as u32).min(region.covered());
+                let mut p = (pos - rstart) as u32;
+                while p < stop {
+                    let ci = region.chunk_at(p);
+                    let cs = region.start_of(ci);
+                    let ce = region.ends[ci].min(stop);
+                    let data = self.store.get(&region.chunks[ci].hash)?;
+                    if data.len() != region.chunks[ci].len as usize {
+                        return Err(FsError::with(Errno::EIO, "chunk length mismatch"));
+                    }
+                    let dst = (rstart + p as u64 - off) as usize;
+                    buf[dst..dst + (ce - p) as usize].copy_from_slice(&data[(p - cs) as usize..(ce - cs) as usize]);
+                    p = ce;
+                }
+            }
+            pos = rend;
+        }
+        Ok(())
+    }
+
+    /// 读出整个文件（小文件 / 测试 / API 用）。
+    pub fn read_all(&self, ino: Ino, at: Option<Seq>) -> Result<Vec<u8>> {
+        let size = self.stat(ino, at)?.size as usize;
+        let mut buf = vec![0u8; size];
+        self.read(ino, at, 0, &mut buf)?;
+        Ok(buf)
+    }
+
+    // ───────────────────────────── 命名空间操作 ─────────────────────────────
+
+    /// 创建文件 / 目录 / 符号链接 / 特殊文件。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(&mut self, ctx: &Ctx, parent: Ino, name: &[u8], kind: Kind, mode: u32, rdev: u32, target: Option<&[u8]>) -> Result<Ino> {
+        check_name(name)?;
+        let op = match kind {
+            Kind::Dir => OpKind::Mkdir,
+            Kind::Symlink => OpKind::Symlink,
+            _ => OpKind::Create,
+        };
+        let (ino, _) = self.txn(ctx, op, |tx| {
+            let p = tx.st.inode(parent)?;
+            let pv = p.latest();
+            let d = p.dir()?;
+            if pv.nlink == 0 {
+                return err(Errno::ENOENT);
+            }
+            if d.live.contains_key(name) {
+                return err(Errno::EEXIST);
+            }
+            if kind == Kind::Symlink && target.is_none_or(|t| t.is_empty() || t.len() > 4096) {
+                return err(Errno::EINVAL);
+            }
+            let mut mode = mode & 0o7777;
+            let mut gid = ctx.gid;
+            // setgid 目录：新文件继承目录的属组，新子目录还继承 setgid 位。
+            if pv.attr.mode & 0o2000 != 0 {
+                gid = pv.attr.gid;
+                if kind == Kind::Dir {
+                    mode |= 0o2000;
+                }
+            }
+            let ino = tx.st.next_ino;
+            let t = tx.head.time;
+            let attr = Attr { mode, uid: ctx.uid, gid, rdev, atime: t, mtime: t, ctime: t };
+            tx.sum = Summary::new(ino, join_path(&tx.st.path_of(parent, None), name));
+            tx.sum.size_after = target.map(|t| t.len() as u64).unwrap_or(0);
+            tx.exec(Prim::NewInode { ino, kind, attr, target: target.map(|t| t.to_vec()) })?;
+            tx.exec(Prim::Link { parent, name: name.to_vec(), ino })?;
+            Ok(ino)
+        })?;
+        Ok(ino)
+    }
+
+    pub fn link(&mut self, ctx: &Ctx, ino: Ino, new_parent: Ino, new_name: &[u8]) -> Result<()> {
+        check_name(new_name)?;
+        self.txn(ctx, OpKind::Link, |tx| {
+            let inode = tx.st.inode(ino)?;
+            if inode.kind == Kind::Dir {
+                return err(Errno::EPERM);
+            }
+            if inode.latest().nlink == 0 {
+                return err(Errno::ENOENT);
+            }
+            let p = tx.st.inode(new_parent)?;
+            if p.latest().nlink == 0 {
+                return err(Errno::ENOENT);
+            }
+            if p.dir()?.live.contains_key(new_name) {
+                return err(Errno::EEXIST);
+            }
+            tx.sum = Summary::new(ino, tx.st.path_of(ino, None));
+            tx.sum.path2 = Some(join_path(&tx.st.path_of(new_parent, None), new_name));
+            tx.sum.size_before = inode.latest().size;
+            tx.sum.size_after = tx.sum.size_before;
+            tx.exec(Prim::Link { parent: new_parent, name: new_name.to_vec(), ino })
+        })?;
+        Ok(())
+    }
+
+    /// 删除一个目录项。`dir = true` 对应 `rmdir`。
+    pub fn unlink(&mut self, ctx: &Ctx, parent: Ino, name: &[u8], dir: bool) -> Result<()> {
+        let op = if dir { OpKind::Rmdir } else { OpKind::Unlink };
+        self.txn(ctx, op, |tx| {
+            let ino = tx.st.lookup(parent, name, None)?;
+            let inode = tx.st.inode(ino)?;
+            match (dir, inode.kind == Kind::Dir) {
+                (true, false) => return err(Errno::ENOTDIR),
+                (false, true) => return err(Errno::EISDIR),
+                (true, true) if !inode.dir()?.live.is_empty() => return err(Errno::ENOTEMPTY),
+                _ => {}
+            }
+            let v = inode.latest();
+            tx.sum = Summary::new(ino, join_path(&tx.st.path_of(parent, None), name));
+            tx.sum.size_before = v.size;
+            tx.obs = Some(ObsExtra { parent, old_entropy: entropy_from_u8(v.entropy), old_magic: Magic::from_u8(v.magic), new_magic: Magic::Unknown, replaced: false });
+            tx.exec(Prim::Unlink { parent, name: name.to_vec() })
+        })?;
+        self.run_pending_rollback(ctx.now);
+        Ok(())
+    }
+
+    /// `ancestor` 是否是 `ino` 自己或它（当前）的祖先目录。
+    fn is_ancestor(st: &State, ancestor: Ino, mut ino: Ino) -> bool {
+        for _ in 0..4096 {
+            if ino == ancestor {
+                return true;
+            }
+            if ino == ROOT_INO {
+                return false;
+            }
+            match st.inodes.get(&ino).and_then(|i| i.links.iter().rev().find(|l| l.died == SEQ_LIVE)) {
+                Some(l) => ino = l.parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    pub fn rename(&mut self, ctx: &Ctx, parent: Ino, name: &[u8], new_parent: Ino, new_name: &[u8], flags: u32) -> Result<()> {
+        check_name(new_name)?;
+        if flags & !(RENAME_NOREPLACE | RENAME_EXCHANGE) != 0 || flags == RENAME_NOREPLACE | RENAME_EXCHANGE {
+            return err(Errno::EINVAL);
+        }
+        if parent == new_parent && name == new_name {
+            self.st.lookup(parent, name, None)?;
+            return Ok(());
+        }
+        // 两个名字指向同一个 inode（硬链接）时 POSIX 规定什么也不做。
+        if let (Ok(a), Ok(b)) = (self.st.lookup(parent, name, None), self.st.lookup(new_parent, new_name, None)) {
+            if a == b && flags & RENAME_EXCHANGE == 0 {
+                return Ok(());
+            }
+        }
+        self.txn(ctx, OpKind::Rename, |tx| {
+            let st = &*tx.st;
+            let src = st.lookup(parent, name, None)?;
+            let src_inode = st.inode(src)?;
+            let np = st.inode(new_parent)?;
+            np.dir()?;
+            if np.latest().nlink == 0 {
+                return err(Errno::ENOENT);
+            }
+            let dst = st.lookup(new_parent, new_name, None).ok();
+            // 不能把目录移进它自己的子树。
+            if src_inode.kind == Kind::Dir && Self::is_ancestor(st, src, new_parent) {
+                return err(Errno::EINVAL);
+            }
+            let exchange = flags & RENAME_EXCHANGE != 0;
+            match dst {
+                Some(_) if flags & RENAME_NOREPLACE != 0 => return err(Errno::EEXIST),
+                None if exchange => return err(Errno::ENOENT),
+                Some(d) => {
+                    let dst_inode = st.inode(d)?;
+                    if exchange {
+                        if dst_inode.kind == Kind::Dir && Self::is_ancestor(st, d, parent) {
+                            return err(Errno::EINVAL);
+                        }
+                    } else {
+                        match (src_inode.kind == Kind::Dir, dst_inode.kind == Kind::Dir) {
+                            (true, false) => return err(Errno::ENOTDIR),
+                            (false, true) => return err(Errno::EISDIR),
+                            (true, true) if !dst_inode.dir()?.live.is_empty() => return err(Errno::ENOTEMPTY),
+                            _ => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            let v = src_inode.latest();
+            tx.sum = Summary::new(src, join_path(&st.path_of(parent, None), name));
+            tx.sum.path2 = Some(join_path(&st.path_of(new_parent, None), new_name));
+            tx.sum.size_before = v.size;
+            tx.sum.size_after = v.size;
+            tx.obs = Some(ObsExtra {
+                parent: new_parent,
+                old_entropy: entropy_from_u8(v.entropy),
+                old_magic: Magic::from_u8(v.magic),
+                new_magic: Magic::from_u8(v.magic),
+                replaced: dst.is_some() && !exchange,
+            });
+            tx.exec(Prim::Unlink { parent, name: name.to_vec() })?;
+            if let Some(d) = dst {
+                tx.exec(Prim::Unlink { parent: new_parent, name: new_name.to_vec() })?;
+                if exchange {
+                    tx.exec(Prim::Link { parent, name: name.to_vec(), ino: d })?;
+                }
+            }
+            tx.exec(Prim::Link { parent: new_parent, name: new_name.to_vec(), ino: src })
+        })?;
+        self.run_pending_rollback(ctx.now);
+        Ok(())
+    }
+
+    pub fn setattr(&mut self, ctx: &Ctx, ino: Ino, a: SetAttr) -> Result<Stat> {
+        if a.mode.is_none() && a.uid.is_none() && a.gid.is_none() && a.atime.is_none() && a.mtime.is_none() {
+            return self.stat(ino, None);
+        }
+        self.txn(ctx, OpKind::SetAttr, |tx| {
+            let v = tx.st.inode(ino)?.latest();
+            tx.sum = Summary::new(ino, tx.st.path_of(ino, None));
+            tx.sum.size_before = v.size;
+            tx.sum.size_after = v.size;
+            tx.exec(Prim::SetAttr { ino, mode: a.mode, uid: a.uid, gid: a.gid, atime: a.atime, mtime: a.mtime })
+        })?;
+        self.stat(ino, None)
+    }
+
+    pub fn tag(&mut self, ctx: &Ctx, name: &str) -> Result<Seq> {
+        if name.is_empty() || name.len() > 64 || name.starts_with('@') || name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return Err(FsError::with(Errno::EINVAL, "tag names must be 1–64 characters and start with a letter"));
+        }
+        let (_, seq) = self.txn(ctx, OpKind::Tag, |tx| {
+            tx.sum = Summary::new(ROOT_INO, name.to_string());
+            tx.exec(Prim::Tag { name: name.to_string() })
+        })?;
+        Ok(seq)
+    }
+
+    // ───────────────────────────── 写入 ─────────────────────────────
+
+    /// 写入流水线的第一步（只读锁即可）：对受影响的逻辑区做增量重分块，
+    /// 新块经 BLAKE3 → 去重 → LZ4 → 追加进段文件。多个逻辑区并行处理。
+    pub fn prepare_write(&self, ino: Ino, wb: &WriteBuf) -> Result<Prepared> {
+        const R: u64 = REGION_SIZE as u64;
+        let inode = self.st.inode(ino)?;
+        let v = inode.latest();
+        let map = match &v.content {
+            Content::File(m) => m,
+            _ if inode.kind == Kind::Dir => return err(Errno::EISDIR),
+            _ => return err(Errno::EINVAL),
+        };
+        let old_size = v.size;
+        let new_size = wb.size;
+        if new_size > MAX_FILE_SIZE {
+            return err(Errno::EFBIG);
+        }
+        let valid = wb.valid.min(old_size);
+        let n_new = new_size.div_ceil(R) as usize;
+        let n_old = map.regions.len();
+
+        // 哪些逻辑区受影响：有脏数据的，以及被截断波及的。
+        let mut affected: BTreeSet<usize> = BTreeSet::new();
+        for (s, d) in wb.extents_in(0, u64::MAX) {
+            for r in (s / R)..=((s + d.len() as u64 - 1) / R) {
+                affected.insert(r as usize);
+            }
+        }
+        if valid < old_size {
+            for r in (valid / R) as usize..n_old.min(n_new) {
+                affected.insert(r);
+            }
+        }
+        let affected: Vec<usize> = affected.into_iter().filter(|r| *r < n_new).collect();
+
+        struct RegionOut {
+            idx: usize,
+            chunks: Vec<ChunkRef>,
+            shared: u64,
+            new_bytes: u64,
+        }
+        let params = self.opts.chunk;
+        let do_region = |r: usize| -> Result<RegionOut> {
+            let rs = r as u64 * R;
+            let new_len = R.min(new_size - rs) as u32;
+            let old = map.regions.get(r).and_then(|x| x.as_deref());
+            let old_valid = valid.saturating_sub(rs).min(R) as u32;
+            let dirty: Vec<(u32, &[u8])> = wb.extents_in(rs, rs + new_len as u64).map(|(s, d)| ((s - rs) as u32, d)).collect();
+            let mut batch: Vec<(Hash, Vec<u8>)> = Vec::new();
+            let (chunks, shared) = rechunk_region(old, old_valid, &dirty, new_len, &params, &|h| self.store.get(h), &mut |h, d| {
+                if !self.store.contains(&h) {
+                    batch.push((h, d.to_vec()));
+                }
+            })?;
+            let refs: Vec<(Hash, &[u8])> = batch.iter().map(|(h, d)| (*h, d.as_slice())).collect();
+            let put = self.store.put_batch(&refs)?;
+            Ok(RegionOut { idx: r, chunks, shared, new_bytes: put.new_raw_bytes })
+        };
+
+        let threads = if cfg!(target_arch = "wasm32") { 1 } else { self.opts.threads.clamp(1, affected.len().max(1)) };
+        let mut outs: Vec<RegionOut> = if threads <= 1 {
+            affected.iter().map(|&r| do_region(r)).collect::<Result<_>>()?
+        } else {
+            let next = AtomicUsize::new(0);
+            let results: Mutex<Vec<Result<RegionOut>>> = Mutex::new(Vec::with_capacity(affected.len()));
+            std::thread::scope(|s| {
+                for _ in 0..threads {
+                    s.spawn(|| loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&r) = affected.get(i) else { break };
+                        let out = do_region(r);
+                        results.lock().unwrap().push(out);
+                    });
+                }
+            });
+            results.into_inner().unwrap().into_iter().collect::<Result<_>>()?
+        };
+        outs.sort_by_key(|o| o.idx);
+
+        // 统计：与上一版本共享的比例、真正新增的字节数。
+        let mut shared_bytes = 0u64;
+        let mut data_bytes = 0u64;
+        let mut new_bytes = 0u64;
+        let mut oi = 0;
+        for r in 0..n_new {
+            if oi < outs.len() && outs[oi].idx == r {
+                let o = &outs[oi];
+                shared_bytes += o.shared;
+                data_bytes += o.chunks.iter().map(|c| c.len as u64).sum::<u64>();
+                new_bytes += o.new_bytes;
+                oi += 1;
+            } else if let Some(Some(reg)) = map.regions.get(r) {
+                shared_bytes += reg.covered() as u64;
+                data_bytes += reg.covered() as u64;
+            }
+        }
+        let shared = (old_size > 0 && data_bytes > 0).then(|| shared_bytes as f32 / data_bytes as f32);
+
+        // 新版本头部的类型。
+        let old_magic = Magic::from_u8(v.magic);
+        let magic = if new_size == 0 {
+            Magic::Empty
+        } else if let Some(o) = outs.first().filter(|o| o.idx == 0) {
+            match o.chunks.first() {
+                Some(c) => {
+                    let data = self.store.get(&c.hash)?;
+                    sniff(&data[..data.len().min(512)])
+                }
+                None => Magic::Unknown,
+            }
+        } else {
+            old_magic
+        };
+
+        // 版本上记录的熵：本次重写了至少一半内容时用写入数据的熵，否则沿用旧值。
+        let entropy = wb.entropy();
+        let stored_entropy = match entropy {
+            Some(e) if wb.written * 2 >= new_size => entropy_to_u8(e),
+            _ if new_size == 0 => U8_NA,
+            _ => v.entropy,
+        };
+
+        Ok(Prepared {
+            ino,
+            base: v.content.clone(),
+            size: new_size,
+            regions: outs.into_iter().map(|o| (o.idx as u32, o.chunks)).collect(),
+            size_before: old_size,
+            written: wb.written,
+            new_bytes,
+            entropy,
+            shared,
+            stored_entropy,
+            magic,
+            old_magic,
+            old_entropy: entropy_from_u8(v.entropy),
+        })
+    }
+
+    /// 写入流水线的第二步（需要写锁）：一次元数据更新 + 一条日志。
+    ///
+    /// 若自 `prepare_write` 以来该文件的内容被别的事务改过，返回 `ESTALE`，调用方重新 prepare。
+    pub fn commit_write(&mut self, ctx: &Ctx, p: Prepared, flags: u8) -> Result<CommitInfo> {
+        let kind = if p.written == 0 { OpKind::Truncate } else { OpKind::Write };
+        let size = p.size;
+        let new_bytes = p.new_bytes;
+        let (_, seq) = self.txn(ctx, kind, |tx| {
+            let inode = tx.st.inode(p.ino)?;
+            if !inode.latest().content.same(&p.base) {
+                return Err(FsError::with(Errno::ESTALE, "file changed since prepare_write"));
+            }
+            let parent = inode.links.iter().rev().find(|l| l.died == SEQ_LIVE).map(|l| l.parent).unwrap_or(0);
+            tx.sum = Summary::new(p.ino, tx.st.path_of(p.ino, None));
+            tx.sum.size_before = p.size_before;
+            tx.sum.size_after = p.size;
+            tx.sum.bytes = p.written;
+            tx.sum.new_bytes = p.new_bytes;
+            tx.sum.entropy = p.entropy.map(entropy_to_u8).unwrap_or(U8_NA);
+            tx.sum.shared = p.shared.map(ratio_to_u8).unwrap_or(U8_NA);
+            tx.sum.flags = flags;
+            tx.obs = Some(ObsExtra { parent, old_entropy: p.old_entropy, old_magic: p.old_magic, new_magic: p.magic, replaced: false });
+            tx.exec(Prim::SetContent { ino: p.ino, size: p.size, regions: p.regions, entropy: p.stored_entropy, magic: p.magic as u8, mtime: None })
+        })?;
+        self.run_pending_rollback(ctx.now);
+        Ok(CommitInfo { seq, size, new_bytes })
+    }
+
+    /// 把一个写缓冲提交成新版本（prepare + commit，带乐观重试）。
+    pub fn commit_buf(&mut self, ctx: &Ctx, ino: Ino, wb: &WriteBuf, flags: u8) -> Result<CommitInfo> {
+        self.check_write(ctx)?;
+        for _ in 0..8 {
+            let p = self.prepare_write(ino, wb)?;
+            match self.commit_write(ctx, p, flags) {
+                Err(e) if e.errno == Errno::ESTALE => continue,
+                other => return other,
+            }
+        }
+        err(Errno::EBUSY)
+    }
+
+    /// 便捷接口：在 `off` 处写入并立即提交。
+    pub fn write_at(&mut self, ctx: &Ctx, ino: Ino, off: u64, data: &[u8]) -> Result<CommitInfo> {
+        let mut wb = WriteBuf::new(self.stat(ino, None)?.size);
+        wb.write(off, data);
+        self.commit_buf(ctx, ino, &wb, 0)
+    }
+
+    /// 便捷接口：整体替换文件内容并立即提交。
+    pub fn write_file(&mut self, ctx: &Ctx, ino: Ino, data: &[u8]) -> Result<CommitInfo> {
+        let mut wb = WriteBuf::new(self.stat(ino, None)?.size);
+        wb.truncate(0);
+        wb.write(0, data);
+        self.commit_buf(ctx, ino, &wb, 0)
+    }
+
+    pub fn truncate(&mut self, ctx: &Ctx, ino: Ino, size: u64) -> Result<CommitInfo> {
+        let mut wb = WriteBuf::new(self.stat(ino, None)?.size);
+        wb.truncate(size);
+        if !wb.is_dirty() {
+            return Ok(CommitInfo { seq: self.st.head, size, new_bytes: 0 });
+        }
+        self.commit_buf(ctx, ino, &wb, 0)
+    }
+
+    // ───────────────────────────── 操作者 ─────────────────────────────
+
+    /// 登记一个操作者（进程）。`root = None` 表示它自己就是作业根。
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_actor(
+        &mut self,
+        pid: u32,
+        start_ms: i64,
+        comm: &str,
+        exe: &str,
+        cmdline: &str,
+        parent: Option<ActorId>,
+        root: Option<ActorId>,
+        label: Option<&str>,
+    ) -> Result<ActorId> {
+        let id = self.st.actors.len() as ActorId;
+        let clip = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+        let info = ActorInfo {
+            id,
+            pid,
+            start_ms,
+            comm: clip(comm, 64),
+            exe: clip(exe, 256),
+            cmdline: clip(cmdline, 512),
+            parent,
+            root: root.unwrap_or(id),
+            label: label.map(|s| clip(s, 64)),
+        };
+        self.journal.append(&JRec::Actor(info.clone()))?;
+        self.st.add_actor(info);
+        Ok(id)
+    }
+
+    pub fn label_actor(&mut self, id: ActorId, label: &str) -> Result<()> {
+        let mut info = self.st.actor(id).ok_or(FsError::new(Errno::ENOENT))?.clone();
+        info.label = Some(label.chars().take(64).collect());
+        self.journal.append(&JRec::Actor(info.clone()))?;
+        self.st.actors[id as usize] = info;
+        Ok(())
+    }
+
+    // ───────────────────────────── Guardian ─────────────────────────────
+
+    /// Rollback 模式下，在触发告警的操作返回之前自动撤销该作业的改动。
+    pub(crate) fn run_pending_rollback(&mut self, now: TimeNs) {
+        if let Some(id) = self.pending_rollback.take() {
+            let _ = self.guardian_rollback(&Ctx::new(now, 0), id);
+        }
+    }
+
+    /// 撤销一条告警所涉作业自首次可疑操作以来的全部改动。
+    pub fn guardian_rollback(&mut self, ctx: &Ctx, alert_id: u32) -> Result<crate::timetravel::UndoResult> {
+        let alert = self.guard.alert(alert_id).ok_or(FsError::with(Errno::ENOENT, "no such alert"))?.clone();
+        // 从“第一个可疑操作之前一个检测窗口”算起：把紧挨着它之前的铺垫动作
+        // （比如先写出一个新文件、随后才删除原文件）也一并撤销。
+        let t0 = self.st.time_of_seq(alert.first_seq) - self.guard.cfg.window_ms as i64 * NS_PER_MS;
+        let since = self.st.seq_at_time(t0).min(alert.first_seq.saturating_sub(1));
+        let res = self.undo(ctx, alert.actor, true, Some(since), None, false)?;
+        self.guard.set_alert_state(alert_id, AlertState::RolledBack);
+        self.journal.append(&JRec::AlertState { id: alert_id, state: AlertState::RolledBack.to_u8() })?;
+        Ok(res)
+    }
+
+    /// 放行：解除熔断。可以按告警编号，也可以直接按作业。
+    pub fn guardian_release(&mut self, alert_id: Option<u32>, actor: Option<ActorId>) -> Result<()> {
+        let mut ids = Vec::new();
+        if let Some(id) = alert_id {
+            self.guard.set_alert_state(id, AlertState::Released).ok_or(FsError::with(Errno::ENOENT, "no such alert"))?;
+            ids.push(id);
+        }
+        if let Some(a) = actor {
+            let root = self.st.root_of(a);
+            ids.extend(self.guard.release_actor(root));
+        }
+        for id in ids {
+            self.journal.append(&JRec::AlertState { id, state: AlertState::Released.to_u8() })?;
+        }
+        Ok(())
+    }
+}
