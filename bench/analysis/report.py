@@ -362,9 +362,19 @@ def build(s, results_dir):
             return out
         head = ["调度提示 · 线程数", "工作线程所在核心的频率（MHz）", "单路顺序读（MiB/s）"]
         tail = ["单路随机读（次/秒）", "单路同步随机写（次/秒）", "8 路顺序读（MiB/s）", "8 路随机读（次/秒）", "8 路顺序写（MiB/s）"]
+        prev_read = next((m_ for m_ in (s.get("previous_version") or {}).get("metrics") or [] if m_["id"] == "perf.seq.seqread.1M.text.remount.rewind-tmpfs"), None)
+        micro_row = next((row_ for row_ in ((s.get("micro") or {}).get("rows") or []) if row_.get("id") == "fs.read_reopen.dir.t1.text" and row_.get("values")), None)
+        if prev_read and micro_row:
+            micro_read = sorted(micro_row["values"])[len(micro_row["values"]) // 2]
+            odd_read = (f"重新挂载后的单路顺序读只有 {n(prev_read['before'])} MiB/s，而同一条读路径在内核库的微基准里（一个持续忙碌的线程，不经过 FUSE）是 {n(micro_read)} MiB/s"
+                        "——FUSE 的往返解释不了这么大的差距")
+        else:
+            odd_read = "重新挂载后的单路顺序读比内核库微基准里的同一条读路径慢得多"
+        faster = (f"同一个二进制反而快了 {pb['seqread_1'] / hint['seqread_1']['off']:.1f} 倍" if pb.get("seqread_1") and pb.get("workers") == 2 and hint["seqread_1"].get("off")
+                  else "同一个二进制反而更快")
         r.p("### 线程数与 CPU 调频：同样的代码，跑在多高的频率上",
-            "上一个版本（M2.4）的性能数据里有两处不合常理：重新挂载后的单路顺序读，每解一个数据块花的时间是微基准里的三倍；把 FUSE 事件循环的线程数从 8 降到 2，"
-            "同一个二进制反而快了一倍。逐段计时之后发现，慢的不是哪一段代码，而是**整个守护进程都跑在很低的频率上**：",
+            f"上一个版本（M2.4）的性能数据里有两处不合常理：{odd_read}；把 FUSE 事件循环的线程数从 8 降到 2，{faster}。"
+            "逐段计时之后发现，慢的不是哪一段代码，而是**整个守护进程都跑在很低的频率上**：",
             f"- 这台服务器的调频策略是 `{gov}`：调度器按线程最近的利用率给它所在的核心选频率（{cf.get('min_mhz', '?')}–{cf.get('max_mhz', '?')} MHz）。\n"
             "- 内核把 FUSE 请求派给在 `/dev/fuse` 上等待的线程时先来先服务，也就是**轮流**。单路负载的请求一个接一个地到，8 个线程各干八分之一的活，"
             "每个线程都是“忙一下、歇很久”——在调度器眼里利用率很低，于是它们所在的核心一直停在最低频附近。\n"
