@@ -604,14 +604,19 @@ def build(s, results_dir):
             continue
         det = sum(1 for e in rs if e.get("detected"))
         over = max(e.get("files_overwritten") or 0 for e in rs)
-        lost = max(e.get("files_lost_after_recovery") or 0 for e in rs)
+        alerts = sorted({e.get("alerts") or 0 for e in rs})
         if det == 0:
             before = f"{len(rs)} 次试验都没有告警，{over} 个文件全部被改写（事后 `restore` 可以全部找回）"
+        elif max(alerts) > 1:
+            # 存档的这次运行用的是“只回滚第一条告警”的旧脚本，当时记下的“恢复后丢失”不能用；能用的是告警条数与被改写的文件数。
+            before = (f"{det} / {len(rs)} 次告警，但各个进程各自为战：每次试验 **{alerts[0] if len(alerts) == 1 else f'{alerts[0]}–{alerts[-1]}'}** 条告警，"
+                      f"**{over}** 个文件被改写之后才全部停下")
         else:
-            before = f"{det} / {len(rs)} 次告警" + (f"，但自动回滚之后仍有 **{lost}** 个文件没有恢复（要再手动 `restore`）" if lost else "")
+            before = f"{det} / {len(rs)} 次告警"
         st = f["files_overwritten_before_denial"]
         ev.append(["—", f"Guardian：{f['what']}（`guardian.py`）", before,
-                   f"{f['detected']} / {f['trials']} 次被拦住，拦住之前改写 {st['median']:g} 个文件，恢复后丢失 **{f['files_lost_after_recovery']}** 个" if st else "–"])
+                   (f"{f['detected']} / {f['trials']} 次被拦住，" + (f"每次试验至多 {f['alerts_max']} 条告警，" if (f.get("alerts_max") or 0) >= 1 and max(alerts) > 1 else "")
+                    + f"拦住之前改写 {st['median']:g} 个文件，恢复后丢失 **{f['files_lost_after_recovery']}** 个") if st else "–"])
     if ev:
         r.p("### 修复前后对照", "同一个复现脚本或同一项测试，分别跑在修复之前的那个版本和当前版本上。原始记录在 `results/defects/`，复现办法见 `bench/defects.sh`。",
             table(["#", "测试", "修复之前", "当前版本"], ev))
