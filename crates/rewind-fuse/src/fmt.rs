@@ -145,7 +145,8 @@ fn clip_right(s: &str, max: usize) -> String {
 pub fn actor_name(actors: &Value, id: u64) -> String {
     match actors.get(id.to_string()) {
         Some(a) => {
-            let base = format!("{}[{}]", s(a, "comm"), u(a, "pid"));
+            // 没有进程号的操作者是一个登录会话（cgroup），不是进程。
+            let base = if u(a, "pid") == 0 { s(a, "comm").to_string() } else { format!("{}[{}]", s(a, "comm"), u(a, "pid")) };
             match a.get("label").and_then(Value::as_str) {
                 Some(l) => format!("{base}·{l}"),
                 None => base,
@@ -360,7 +361,11 @@ pub fn format_actors(res: &Value, st: Style) -> String {
         let Some(a) = actors.iter().find(|a| u(a, "id") == id) else { return };
         let children: Vec<u64> = actors.iter().filter(|c| c["parent"].as_u64() == Some(id)).map(|c| u(c, "id")).collect();
         if id != 0 {
-            let name = format!("{}{}[{}]", "  ".repeat(depth), s(a, "comm"), u(a, "pid"));
+            let name = if u(a, "pid") == 0 {
+                format!("{}{}", "  ".repeat(depth), s(a, "comm"))
+            } else {
+                format!("{}{}[{}]", "  ".repeat(depth), s(a, "comm"), u(a, "pid"))
+            };
             let mut tags = String::new();
             if let Some(l) = a.get("label").and_then(Value::as_str) {
                 tags.push_str(&format!(" {}", st.orange(&format!("«{l}»"))));

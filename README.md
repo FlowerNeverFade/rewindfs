@@ -134,7 +134,7 @@ rewind gc --keep 7d                                        只保留最近一段
 | 内容寻址块仓库 | 只追加的段文件 + CRC + 内存索引 + CLOCK 缓存 + 日志结构式的段清理。 | [`chunkstore.rs`](crates/rewind-core/src/chunkstore.rs) |
 | 事务日志 | 每个操作是一个带全局序号的事务；崩溃后重放，恢复出的状态一定是已提交历史的一个前缀。 | [`journal.rs`](crates/rewind-core/src/journal.rs) [`gc.rs`](crates/rewind-core/src/gc.rs) |
 | 时间旅行 | diff 是两个时刻视角的归并遍历；restore / undo 只让新版本引用旧块，恢复 1 GB 和 1 KB 一样快；undo 遇到别人后来改过的对象就报告冲突并跳过。 | [`timetravel.rs`](crates/rewind-core/src/timetravel.rs) |
-| Guardian | 写入内容的熵、与上一版本的共享率、文件类型是否丢失、涉及文件数与速率 → 评分 → 熔断。评分沿“作业 → 启动它的作业 → 进程树的顶”逐层累计，把一次批量改写拆给许多进程也躲不过去。 | [`guardian.rs`](crates/rewind-core/src/guardian.rs) |
+| Guardian | 写入内容的熵、与上一版本的共享率、文件类型是否丢失、涉及文件数与速率 → 评分 → 熔断。评分沿“作业 → 启动它的作业 → 进程树的顶 → 登录会话（cgroup）”逐层累计，把一次批量改写拆给许多进程、甚至让它们脱离进程树也躲不过去；回滚只撤销做了那些事的作业。 | [`guardian.rs`](crates/rewind-core/src/guardian.rs) |
 | 进程归因 | 处理请求时读 `/proc/<pid>`，沿父进程链登记成进程树；登录 shell 直接启动的每条命令是一个“作业”。 | [`shared.rs`](crates/rewind-fuse/src/shared.rs) |
 
 设计规格与接口契约见 [`docs/SPEC.md`](docs/SPEC.md)；更多原理图在 [`assets/figures/`](assets/figures)。
@@ -142,8 +142,8 @@ rewind gc --keep 7d                                        只保留最近一段
 ## 测试
 
 ```bash
-cargo test -p rewind-core            # 内核：81 项，约 10 秒
-bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（52 项）
+cargo test -p rewind-core            # 内核：82 项，约 10 秒
+bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（57 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
 
@@ -153,7 +153,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 | 恢复与撤销 | 把任意子树恢复到任意时刻，该路径之下与当时完全一致、之外丝毫不动；两个操作者交错操作后撤销其中一个：互不相干时结果与“只有另一个人做过事”逐字节相同，改到同一个文件时绝不拼出历史上不存在的状态，撤不了的部分逐项报告。 |
 | 数据损坏 | 翻转段文件里的任意一个字节：读到的要么是原来的内容、要么是 `EIO`，绝不是错的数据；损坏只影响它所在的那一个块；相同内容再次写入即自愈。 |
 | 故障注入 | 模拟任意一次写入途中掉电（未 fsync 的数据可能只落下一部分，文件之间没有先后保证），在 240 个随机掉电点上验证：恢复结果是已提交历史的前缀、已 fsync 的数据不丢、历史完好、恢复后可继续使用。 |
-| 真实挂载 | 基本操作、三个核心场景、Guardian 在三种启动方式下（单个作业、每个文件一个进程的脚本、在交互式 shell 里敲的循环）都能熔断并回滚、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
+| 真实挂载 | 基本操作、三个核心场景、Guardian 在四种启动方式下（单个作业、每个文件一个进程的脚本、在交互式 shell 里敲的循环、每个文件一个脱离了进程树的后台进程）都能熔断并回滚、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
 | 独立评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
 
 <!-- BENCH:START -->

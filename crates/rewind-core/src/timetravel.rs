@@ -441,7 +441,23 @@ impl Fs {
     /// 分两步：先在只读状态上**制定计划**（[`Fs::plan_undo`]），把所有做不到的部分
     /// 变成“冲突”剔除出去；再在一个事务里执行计划。`dry_run` 只做第一步。
     pub fn undo(&mut self, ctx: &Ctx, actor: ActorId, tree: bool, since: Option<Seq>, until: Option<Seq>, dry_run: bool) -> Result<UndoResult> {
-        let plan = self.plan_undo(actor, tree, since, until)?;
+        let st = &self.st;
+        st.actor(actor).ok_or_else(|| FsError::with(Errno::ENOENT, format!("no such actor: {actor}")))?;
+        let member: Vec<bool> = (0..st.actors.len() as ActorId).map(|i| i == actor || (tree && st.is_descendant(i, actor))).collect();
+        self.undo_members(ctx, actor, &member, since, until, dry_run)
+    }
+
+    /// 撤销一组操作者（`member[id]` 为真的那些）在 `(since, until]` 内的全部改动。`label` 只用于操作日志里的说明。
+    pub(crate) fn undo_members(
+        &mut self,
+        ctx: &Ctx,
+        label: ActorId,
+        member: &[bool],
+        since: Option<Seq>,
+        until: Option<Seq>,
+        dry_run: bool,
+    ) -> Result<UndoResult> {
+        let plan = self.plan_undo(label, member, since, until)?;
         let mut res = UndoResult { seq: None, undone_ops: plan.undone_ops, skipped_ops: plan.skipped_ops, changes: plan.changes, conflicts: plan.conflicts };
         if dry_run || (plan.reverts.is_empty() && plan.unbinds.is_empty() && plan.dels.is_empty() && plan.binds.is_empty()) {
             return Ok(res);
@@ -539,12 +555,11 @@ impl Fs {
     /// （别人后来把它恢复了原样；或者两个进程先后创建又删除同一个锁文件），就没有什么可说的。
     ///
     /// 统计口径：`skipped_ops` 是“至少有一处效果没能撤销”的操作数，`undone_ops` 是其余的。
-    fn plan_undo(&self, actor: ActorId, tree: bool, since: Option<Seq>, until: Option<Seq>) -> Result<UndoPlan> {
+    fn plan_undo(&self, label: ActorId, member: &[bool], since: Option<Seq>, until: Option<Seq>) -> Result<UndoPlan> {
         let st = &self.st;
-        let info = st.actor(actor).ok_or_else(|| FsError::with(Errno::ENOENT, format!("no such actor: {actor}")))?;
+        let info = st.actor(label).ok_or_else(|| FsError::with(Errno::ENOENT, format!("no such actor: {label}")))?;
         let lo = since.unwrap_or(0).max(st.horizon);
         let hi = until.unwrap_or(st.head).min(st.head);
-        let member: Vec<bool> = (0..st.actors.len() as ActorId).map(|i| i == actor || (tree && st.is_descendant(i, actor))).collect();
         let is_member = |a: ActorId| member.get(a as usize).copied().unwrap_or(false);
         // 某个 seq 的事务是否属于“要撤销的那批”。
         let is_ours = |seq: Seq| seq > lo && seq <= hi && st.actor_of_seq(seq).is_some_and(is_member);
@@ -567,7 +582,7 @@ impl Fs {
             binds: Vec::new(),
             changes: Vec::new(),
             conflicts: Vec::new(),
-            label: format!("{}[{}]", info.comm, info.pid),
+            label: if info.pid == 0 { info.comm.clone() } else { format!("{}[{}]", info.comm, info.pid) },
             lo,
             hi,
         };

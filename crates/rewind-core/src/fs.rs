@@ -993,14 +993,34 @@ impl Fs {
         }
     }
 
-    /// 撤销一条告警所涉作业自首次可疑操作以来的全部改动。
+    /// 撤销一条告警所涉的改动。
+    ///
+    /// 撤销的对象是**做了被标记操作的那些作业**（连同各自的进程子树），而不是被判定的整个范围：
+    /// 告警可能落在一个 shell、甚至一次登录上，那里面还有许多与此无关的命令，它们的工作不该被带走。
+    /// 告警落在单个作业上时，两者是一回事。
     pub fn guardian_rollback(&mut self, ctx: &Ctx, alert_id: u32) -> Result<crate::timetravel::UndoResult> {
         let alert = self.guard.alert(alert_id).ok_or(FsError::with(Errno::ENOENT, "no such alert"))?.clone();
-        // 从“第一个可疑操作之前一个检测窗口”算起：把紧挨着它之前的铺垫动作
+        let st = &self.st;
+        // 这次事件里被标记为可疑的操作，各自出自哪个作业。
+        let mut jobs: Vec<ActorId> = Vec::new();
+        let start = st.ops.partition_point(|o| o.seq < alert.first_seq);
+        for o in st.ops[start..].iter().take_while(|o| o.seq <= alert.last_seq) {
+            if o.flags & FLAG_SUSPICIOUS != 0 && st.is_descendant(o.actor, alert.actor) {
+                let job = st.root_of(o.actor);
+                if !jobs.contains(&job) {
+                    jobs.push(job);
+                }
+            }
+        }
+        if jobs.is_empty() {
+            jobs.push(alert.actor);
+        }
+        let member: Vec<bool> = (0..st.actors.len() as ActorId).map(|i| jobs.iter().any(|j| st.is_descendant(i, *j))).collect();
+        // 从“第一个可疑操作之前一个检测窗口”算起：把这些作业紧挨着它之前的铺垫动作
         // （比如先写出一个新文件、随后才删除原文件）也一并撤销。
-        let t0 = self.st.time_of_seq(alert.first_seq) - self.guard.cfg.window_ms as i64 * NS_PER_MS;
-        let since = self.st.seq_at_time(t0).min(alert.first_seq.saturating_sub(1));
-        let res = self.undo(ctx, alert.actor, true, Some(since), None, false)?;
+        let t0 = st.time_of_seq(alert.first_seq) - self.guard.cfg.window_ms as i64 * NS_PER_MS;
+        let since = st.seq_at_time(t0).min(alert.first_seq.saturating_sub(1));
+        let res = self.undo_members(ctx, alert.actor, &member, Some(since), None, false)?;
         self.guard.set_alert_state(alert_id, AlertState::RolledBack);
         self.journal.append(&JRec::AlertState { id: alert_id, state: AlertState::RolledBack.to_u8() })?;
         Ok(res)

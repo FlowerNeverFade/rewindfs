@@ -219,6 +219,17 @@ pub fn proc_gone(pid: u32) -> bool {
     proc_info(pid).is_none_or(|i| matches!(i.state, b'Z' | b'X'))
 }
 
+/// 进程所在的 cgroup（`/proc/<pid>/cgroup`）。cgroup v2 只有一行 `0::<路径>`；v1 取 systemd 的那个层级。
+/// 根 cgroup 与 `init.scope` 没有区分度，不算。
+///
+/// 在用 systemd 的系统上，每次登录是一个 `session-N.scope`，每个服务是一个 `xxx.service`。
+/// 进程可以靠两次 fork 脱离原来的进程树（被 1 号进程收养），却离不开自己的 cgroup —— 没有特权就迁移不了。
+pub fn proc_cgroup(pid: u32) -> Option<String> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let path = s.lines().find_map(|l| l.strip_prefix("0::")).or_else(|| s.lines().find_map(|l| l.split_once(":name=systemd:").map(|x| x.1)))?.trim();
+    (!path.is_empty() && path != "/" && path != "/init.scope").then(|| path.to_string())
+}
+
 /// 进程的有效用户（`/proc/<pid>` 目录的属主）。
 pub fn proc_uid(pid: u32) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;

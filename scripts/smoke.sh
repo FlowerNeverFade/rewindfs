@@ -181,6 +181,30 @@ else
   echo "== (skipped: interactive-shell scenario needs script(1) from util-linux)"
 fi
 
+if [ -n "$(sed -n 's/^0:://p' /proc/self/cgroup | grep -v '^/$')" ]; then
+  echo "== guardian: every file handled by a detached process (re-parented to init) — only the login session links them"
+  fill vault4
+  VAULT4=$(cd vault4 && sha256sum * | sha256sum)
+  for f in vault4/*.txt; do
+    # 子 shell 立刻退出，里面的后台命令被 1 号进程收养：它和本脚本之间不再有父子关系。
+    ( setsid sh -c "sleep 0.4; head -c 4096 /dev/urandom > '$f'" >/dev/null 2>&1 & )
+    sleep 0.05
+  done
+  sleep 1.5
+  ALERT4=$(active_alert)
+  check "an alert names the login session"               "[ -n \"\$ALERT4\" ]"
+  DAMAGED=$(for f in vault4/*.txt; do head -c 16 "$f" | grep -qa '^[0-9]' || echo x; done | wc -l)
+  check "at most 6 of 12 files were reached"             "[ \"$DAMAGED\" -ge 1 ] && [ \"$DAMAGED\" -le 6 ]"
+  check "this script is in the same login session: frozen too" "! ( echo x > vault4/probe.txt ) 2>/dev/null"
+  "$REWIND" guard rollback "$ALERT4" >/dev/null
+  check "…but the remedy still works: lost files = 0"    "[ \"\$VAULT4\" = \"\$(cd vault4 && sha256sum * | sha256sum)\" ]"
+  "$REWIND" guard release "$ALERT4" >/dev/null
+  echo "released" > vault4/probe.txt
+  check "writable again after release"                   "[ -f vault4/probe.txt ]"
+else
+  echo "== (skipped: login-session scenario needs a non-root cgroup)"
+fi
+
 echo "== error codes"
 LONG=$(printf 'X%.0s' $(seq 1 256))
 check "a 256-byte name is ENAMETOOLONG, not ENOENT"      "LC_ALL=C stat $LONG 2>&1 | grep -q 'File name too long'"

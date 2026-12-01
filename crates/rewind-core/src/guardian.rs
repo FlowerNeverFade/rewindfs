@@ -24,11 +24,13 @@
 //! 评分的基本单位是**作业**：一条命令连同它派生的全部子进程。但只看作业是不够的 ——
 //! `for f in *; do some-tool "$f"; done` 里每个文件由一个新进程处理，每个作业都只碰了一个文件。
 //! 所以同一个观测值会在一条**范围链**上各记一次：操作者所在的作业、启动这个作业的那个作业……
-//! 一直到进程树的顶（通常是用户的交互式 shell）。判定由小到大逐层进行，最先越过阈值的那一层得到告警：
+//! 一直到进程树的顶（通常是用户的交互式 shell），最外面还有一层登录会话（宿主按 cgroup 划分，
+//! 靠两次 fork 脱离进程树的后台进程也在其中）。判定由小到大逐层进行，最先越过阈值的那一层得到告警：
 //!
 //! - 一个程序自己改写了一大批文件 → 在它自己的作业上触发，熔断的只是这条命令；
 //! - 一个脚本每处理一个文件就启动一个新进程 → 各个小作业都不够格，证据在脚本那一层汇合；
-//! - 直接在命令行里敲的循环 → 在 shell 那一层汇合，熔断的是这个 shell 以及它启动的一切。
+//! - 直接在命令行里敲的循环 → 在 shell 那一层汇合，熔断的是这个 shell 以及它启动的一切；
+//! - 每个文件交给一个脱离了进程树的后台进程 → 在登录会话那一层汇合，熔断的是这次登录里的所有进程。
 //!
 //! 熔断的总是“刚好把这次批量改写包住”的最小范围。某一层触发之后，这批证据会从更外层的窗口里拿掉，
 //! 同一件事不会把外层也连带判一次。
@@ -264,6 +266,9 @@ pub struct Guardian {
 }
 
 const PRUNE_MIN: usize = 4096;
+/// 一个范围的窗口里最多记这么多条可疑事件。只告警不熔断的模式下，一次大规模的改写会在几秒内产生成千上万条；
+/// 判定只需要“够不够阈值”，记得再多也只是让每次判定更慢。
+const MAX_EVENTS: usize = 1024;
 
 impl Guardian {
     pub fn new(mode: GuardMode, cfg: GuardConfig) -> Guardian {
@@ -395,6 +400,10 @@ impl Guardian {
                     if let Some(w) = self.windows.get_mut(outer) {
                         w.events.retain(|e| !claimed.contains(&e.seq));
                         w.mass_alerted_until = w.mass_alerted_until.max(cooldown);
+                        // 外层“这一轮从哪里开始”也要跟着改，否则它以后的告警会把这批已经归案的操作算进去。
+                        if w.active_alert.is_none() {
+                            w.episode = w.events.front().map(|e| e.seq);
+                        }
                     }
                 }
             }
@@ -498,6 +507,9 @@ impl Guardian {
         if let Some((score, reason, type_lost)) = hit {
             verdict.suspicious = true;
             w.episode.get_or_insert(o.seq);
+            if w.events.len() >= MAX_EVENTS {
+                w.events.pop_front();
+            }
             w.events.push_back(Ev {
                 seq: o.seq,
                 time: o.time,

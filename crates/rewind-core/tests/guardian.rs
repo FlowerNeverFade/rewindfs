@@ -263,3 +263,34 @@ fn the_remedy_is_never_blocked_by_the_breaker() {
     w.fs.guardian_release(Some(id), None).unwrap();
     w.put(shell, "/docs/new.txt", b"x").unwrap();
 }
+
+/// 告警落在 shell 上时，回滚只撤销做了那些事的命令；同一个 shell 里别的命令（哪怕就在几秒钟之前）不受牵连。
+#[test]
+fn rollback_takes_only_the_jobs_that_did_it() {
+    let mut w = World::new(GuardMode::Freeze);
+    let shell = w.actor("bash", None, None);
+    // 事发前几秒，用户在同一个 shell 里做了正常的工作。
+    let editor = w.actor("vim", Some(shell), None);
+    w.put(editor, "/docs/todo.txt", b"written a moment before the incident\n").unwrap();
+    let mut edited = w.originals[11].clone();
+    edited.extend(b"one more line by the user\n");
+    w.put(editor, &report(11), &edited).unwrap();
+    // 然后一个逐文件启动进程的循环开始改写文件。
+    for i in 0..N {
+        let job = w.actor("tool", Some(shell), None);
+        if w.overwrite(job, i).is_err() {
+            break;
+        }
+    }
+    let alert = w.fs.guard.alerts()[0].clone();
+    assert_eq!(alert.actor, shell);
+    let me = w.actor("rewind", None, None);
+    let ctx = w.ctx(me);
+    let res = w.fs.guardian_rollback(&ctx, alert.id).unwrap();
+    assert!(res.conflicts.is_empty(), "{:?}", res.conflicts);
+    assert_eq!(res.changes.len(), 5, "exactly the five overwritten files: {:?}", res.changes.iter().map(|c| &c.path).collect::<Vec<_>>());
+    assert_eq!(w.intact(), N - 1, "the five are back; report-11 keeps the user's edit");
+    let read = |w: &World, p: &str| w.fs.read_all(w.fs.state().resolve(p, None).unwrap(), None).unwrap();
+    assert_eq!(read(&w, &report(11)), edited);
+    assert_eq!(read(&w, "/docs/todo.txt"), b"written a moment before the incident\n");
+}

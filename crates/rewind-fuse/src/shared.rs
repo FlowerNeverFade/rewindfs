@@ -328,6 +328,14 @@ impl Shared {
 /// - 会话管理进程（sshd、systemd、cron、tmux 服务端……）或 1 号进程；
 /// - 属于另一个用户的进程（`sudo` / `su` 的边界）。
 ///
+/// # 登录会话
+///
+/// 每棵进程树的顶再往上挂一层：它所在的 **cgroup**（用 systemd 的系统上，一次登录是一个 `session-N.scope`，
+/// 一个服务是一个 `xxx.service`）。这一层在操作者列表里显示为一个没有进程号的条目，它本身从不发起操作。
+/// 原因：进程可以靠两次 fork 让自己被 1 号进程收养，从而脱离原来的进程树 —— 但它离不开自己的 cgroup。
+/// 有了这一层，“每个文件交给一个脱离了进程树的后台进程去改”的做法也躲不过 Guardian 的累计；
+/// `rewind undo --actor <会话>` 则可以撤销一次登录里所有进程做过的事。
+///
 /// # 作业
 ///
 /// **作业（job）** 是 Guardian 评分与熔断的基本单位。一个进程自成一个作业，如果它
@@ -351,6 +359,8 @@ pub struct Actors {
     by_proc: Mutex<HashMap<(u32, u64), ActorId>>,
     /// 登记是串行的：一个多线程程序的头几个请求会同时到达，不能把同一个进程登记成好几个操作者。
     register: Mutex<()>,
+    /// cgroup 路径 → 代表这个登录会话 / 服务的操作者。
+    by_cgroup: Mutex<HashMap<String, ActorId>>,
     /// 被认定为交互式 shell 的操作者。
     interactive: Mutex<HashSet<ActorId>>,
     /// 登记时还没有 exec 的进程：接下来的几次请求里再看一眼，exec 之后把名字换成真正的程序。
@@ -478,6 +488,8 @@ impl Actors {
             self.resolve_proc(shared, info.ppid, depth + 1)
         };
         let exe = sys::proc_exe(pid);
+        // 进程树的顶再往上挂一层：它所在的登录会话（cgroup）。
+        let session = if parent.is_none() { sys::proc_cgroup(pid).and_then(|cg| self.session_scope(shared, &cg)) } else { None };
         let mut fs = shared.fs_write();
         let root = match parent {
             None => None,                                                     // 树顶
@@ -485,7 +497,7 @@ impl Actors {
             Some(_) if pid == info.session => None,                           // 新会话的首进程
             Some(p) => Some(fs.state().root_of(p)),                           // 其余并入父进程所在的作业
         };
-        let id = fs.register_actor(pid, sys::proc_start_ms(info.starttime), &info.comm, &exe, &argv.join(" "), parent, root, None).ok()?;
+        let id = fs.register_actor(pid, sys::proc_start_ms(info.starttime), &info.comm, &exe, &argv.join(" "), parent.or(session), root, None).ok()?;
         drop(fs);
         if interactive {
             self.interactive.lock().unwrap().insert(id);
@@ -499,6 +511,17 @@ impl Actors {
             self.pre_exec_until.store(until.as_millis() as u64, Ordering::Relaxed);
         }
         self.by_proc.lock().unwrap().insert(key, id);
+        Some(id)
+    }
+
+    /// 代表一个 cgroup（登录会话 / 服务）的操作者，没有就登记一个。它没有进程号，自成一个作业，是范围链的最外层。
+    fn session_scope(&self, shared: &Shared, cgroup: &str) -> Option<ActorId> {
+        if let Some(id) = self.by_cgroup.lock().unwrap().get(cgroup) {
+            return Some(*id);
+        }
+        let name = cgroup.rsplit('/').next().unwrap_or(cgroup);
+        let id = shared.fs_write().register_actor(0, sys::now_ns() / 1_000_000, name, "", cgroup, None, None, None).ok()?;
+        self.by_cgroup.lock().unwrap().insert(cgroup.to_string(), id);
         Some(id)
     }
 
