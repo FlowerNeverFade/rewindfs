@@ -143,7 +143,7 @@ rewind gc --keep 7d                                        只保留最近一段
 
 ```bash
 cargo test -p rewind-core            # 内核：57 项，约 10 秒
-bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（36 项）
+bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（40 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
 
