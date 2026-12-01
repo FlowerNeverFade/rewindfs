@@ -87,6 +87,8 @@ pub struct Config {
     /// 后台落盘（fsync）的间隔。
     pub sync_interval: Duration,
     pub dashboard: Option<PathBuf>,
+    /// 是否向内核申请 FUSE_AUTO_INVAL_DATA（默认否，仅用于对比实验）。
+    pub auto_inval: bool,
 }
 
 pub struct Shared {

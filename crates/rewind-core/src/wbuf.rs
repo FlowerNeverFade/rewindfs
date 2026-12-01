@@ -81,6 +81,9 @@ pub struct WriteBuf {
     dirty_bytes: usize,
     /// 累计写入的字节数（重复覆盖也计入）。
     pub written: u64,
+    /// 最后一次写入 / 截断发生的时间（由宿主填写）。提交时用它作为文件的 mtime，
+    /// 这样“写完”与“提交”之间 mtime 不会跳变 —— 内核据此判断页缓存是否仍然有效。
+    pub mtime: Option<TimeNs>,
     hist: Histogram,
     /// 区间对齐的粒度（测试里会用很小的值，把区边界上的拆分与合并反复演练）。
     region: u64,
@@ -107,6 +110,7 @@ impl WriteBuf {
             extents: BTreeMap::new(),
             dirty_bytes: 0,
             written: 0,
+            mtime: None,
             hist: Histogram::new(),
             region: region.clamp(1, BLOCK as u64),
         }

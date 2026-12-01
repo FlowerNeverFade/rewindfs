@@ -334,6 +334,8 @@ impl Guardian {
             w.episode = None;
         }
 
+        // “受害者”看起来像一份正常的文件：有可识别的类型，或者内容的熵明显低于密文。
+        let plain_victim = o.old_magic.is_known() || o.old_entropy.is_some_and(|e| e <= cfg.entropy_low);
         let mut hit: Option<(f32, Reason, bool)> = None;
         match o.kind {
             OpKind::Write | OpKind::Truncate => {
@@ -343,27 +345,39 @@ impl Guardian {
                     let type_lost = o.old_magic.is_known() && !o.new_magic.is_known();
                     let jump = o.old_entropy.is_some_and(|e| e <= cfg.entropy_low);
                     if full {
-                        hit = Some((if jump || type_lost { 3.0 } else { 2.0 }, Reason::Overwrite, type_lost));
+                        // 旧内容本来就是无法识别的高熵数据（随机数据、不认识的二进制格式）时证据弱得多：
+                        // “把明文变成密文”才是要抓的行为，“把一堆随机数换成另一堆随机数”通常是正常程序。
+                        hit = Some((if jump || type_lost { 3.0 } else { 1.0 }, Reason::Overwrite, type_lost));
                     } else if type_lost {
                         hit = Some((2.0, Reason::HeaderLost, true));
                     } else if jump && o.written >= 4096 {
                         hit = Some((1.5, Reason::PartialOverwrite, false));
                     }
                 } else if o.size_before == 0 && cipher_like {
+                    // 只记最近的若干个：列表有上限，后面的查找才不会随文件数增长。
+                    if w.pending.len() >= 512 {
+                        w.pending.pop_front();
+                    }
                     w.pending.push_back((o.time, o.parent, o.ino, o.size_after));
                 }
             }
             OpKind::Unlink => {
                 w.deletes.push_back(o.time);
-                // 被删的正是那个高熵新文件本身：与“替换原文件”无关，把它从待配对列表里拿掉。
+                // 被删的是这个作业自己刚写出来的高熵文件（临时文件、缓存、下载的分片……）：
+                // 这与“替换掉原文件”无关，只需把它从待配对列表里拿掉。
+                let before = w.pending.len();
                 w.pending.retain(|p| p.2 != o.ino);
-                if let Some(pos) = w.pending.iter().position(|p| p.1 == o.parent && similar_size(p.3, o.size_before)) {
-                    w.pending.remove(pos);
-                    hit = Some((2.5, Reason::ReplaceAndDelete, false));
+                let own_output = w.pending.len() != before;
+                if !own_output && plain_victim {
+                    if let Some(pos) = w.pending.iter().position(|p| p.1 == o.parent && similar_size(p.3, o.size_before)) {
+                        w.pending.remove(pos);
+                        hit = Some((2.5, Reason::ReplaceAndDelete, false));
+                    }
                 }
             }
             OpKind::Rename => {
-                if o.replaced {
+                // 把刚写出的高熵文件改名覆盖到一份正常文件上（此时 old_* 描述的是被覆盖的那个文件）。
+                if o.replaced && plain_victim {
                     if let Some(pos) = w.pending.iter().position(|p| p.2 == o.ino) {
                         w.pending.remove(pos);
                         hit = Some((2.5, Reason::ReplaceAndDelete, false));
@@ -568,6 +582,66 @@ mod tests {
             assert!(!g.observe(&o).suspicious);
         }
         assert!(g.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_job_deleting_its_own_random_outputs_is_not_flagged() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        // 写出 50 个随机内容的新文件（临时文件、缓存分片……）。
+        for i in 0..50u64 {
+            let mut o = obs(i + 1, i as i64, OpKind::Write, 100 + i);
+            o.size_before = 0;
+            o.old_entropy = None;
+            o.old_magic = Magic::Empty;
+            assert!(!g.observe(&o).suspicious);
+        }
+        // 再把它们删掉：删的是自己的产物，不计分。
+        for i in 0..50u64 {
+            let mut o = obs(100 + i, 100 + i as i64, OpKind::Unlink, 100 + i);
+            o.old_entropy = Some(7.95);
+            o.old_magic = Magic::Unknown;
+            assert!(!g.observe(&o).suspicious, "deleting own output #{i}");
+        }
+        assert!(g.alerts().is_empty());
+    }
+
+    #[test]
+    fn writing_ciphertext_next_to_documents_and_deleting_them_trips() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        let mut froze_at = None;
+        for i in 0..10u64 {
+            // 新文件：与原文件差不多大的高熵内容。
+            let mut w = obs(2 * i + 1, i as i64 * 200, OpKind::Write, 500 + i);
+            w.size_before = 0;
+            w.old_entropy = None;
+            w.old_magic = Magic::Empty;
+            assert!(!g.observe(&w).suspicious, "creating a new file is not suspicious by itself");
+            // 随后删除同目录下的原文件（一份文本）。
+            let d = obs(2 * i + 2, i as i64 * 200 + 50, OpKind::Unlink, 100 + i);
+            let v = g.observe(&d);
+            assert!(v.suspicious);
+            if v.froze {
+                froze_at = Some(i + 1);
+                break;
+            }
+        }
+        assert_eq!(froze_at, Some(5), "2.5 points per replaced document, at least 5 files");
+        assert!(g.alerts()[0].reasons.iter().any(|r| r.contains("删除同目录下的原文件")));
+    }
+
+    #[test]
+    fn rewriting_random_blobs_is_weak_evidence() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        // 旧内容本来就是无法识别的高熵数据：每个文件只计 1 分，7 个文件不足以告警。
+        for i in 0..7u64 {
+            let mut o = obs(i + 1, i as i64 * 100, OpKind::Write, 100 + i);
+            o.old_entropy = Some(7.9);
+            o.old_magic = Magic::Unknown;
+            let v = g.observe(&o);
+            assert!(v.suspicious && !v.froze, "file #{i}");
+        }
+        assert!(g.alerts().is_empty());
+        // 同样的速度改写文本文件则在第 5 个时熔断（见上面的测试）。
     }
 
     #[test]

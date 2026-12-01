@@ -31,6 +31,7 @@ pub struct MountArgs {
     pub compress: bool,
     pub cache_mb: usize,
     pub commit_idle_ms: u64,
+    pub auto_inval: bool,
 }
 
 impl Default for MountArgs {
@@ -48,6 +49,7 @@ impl Default for MountArgs {
             compress: true,
             cache_mb: 512,
             commit_idle_ms: 2000,
+            auto_inval: false,
         }
     }
 }
@@ -146,6 +148,7 @@ pub fn run(args: MountArgs) -> Result<(), String> {
                 commit_max_age: Duration::from_secs(30),
                 sync_interval: Duration::from_secs(1),
                 dashboard,
+                auto_inval: args.auto_inval,
             },
             started: Instant::now(),
             api_actor,

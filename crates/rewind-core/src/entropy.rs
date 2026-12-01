@@ -118,6 +118,10 @@ pub enum Magic {
     Wasm = 17,
     Riff = 18, // wav / avi / webp
     Mp3 = 19,
+    /// zlib 流（git 对象、PNG 之外的各种“压缩后直接落盘”的数据）。
+    Zlib = 20,
+    /// 其它有明确 magic 的二进制格式（numpy、git 包、rar、ogg、flac、mkv、class、parquet、hdf5、woff、lz4 帧）。
+    Binary = 21,
     Empty = 254,
 }
 
@@ -143,6 +147,8 @@ impl Magic {
             17 => Magic::Wasm,
             18 => Magic::Riff,
             19 => Magic::Mp3,
+            20 => Magic::Zlib,
+            21 => Magic::Binary,
             254 => Magic::Empty,
             _ => Magic::Unknown,
         }
@@ -176,6 +182,8 @@ impl Magic {
             Magic::Wasm => "wasm",
             Magic::Riff => "riff",
             Magic::Mp3 => "mp3",
+            Magic::Zlib => "zlib",
+            Magic::Binary => "binary",
             Magic::Empty => "empty",
         }
     }
@@ -241,8 +249,29 @@ pub fn sniff(head: &[u8]) -> Magic {
     if starts(b"ID3") || (head.len() >= 2 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0 && head[1] != 0xFF) {
         return Magic::Mp3;
     }
+    const OTHER: [&[u8]; 12] = [
+        b"\x93NUMPY",
+        b"PACK",
+        b"Rar!",
+        b"OggS",
+        b"fLaC",
+        &[0x1A, 0x45, 0xDF, 0xA3],
+        &[0xCA, 0xFE, 0xBA, 0xBE],
+        b"PAR1",
+        b"\x89HDF",
+        b"wOF2",
+        b"wOFF",
+        &[0x04, 0x22, 0x4D, 0x18],
+    ];
+    if OTHER.iter().any(|m| starts(m)) {
+        return Magic::Binary;
+    }
     if looks_like_text(&head[..head.len().min(512)]) {
         return Magic::Text;
+    }
+    // zlib 头：CM = 8（deflate）、窗口 ≤ 32K，且两个字节作为大端整数能被 31 整除。
+    if head.len() >= 2 && head[0] & 0x0F == 8 && head[0] >> 4 <= 7 && (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 == 0 {
+        return Magic::Zlib;
     }
     Magic::Unknown
 }
@@ -286,6 +315,11 @@ mod tests {
         assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Magic::Jpeg);
         assert_eq!(sniff(&[0x93, 0x02, 0xF1, 0x7C, 0x00, 0xAA, 0x13, 0x99]), Magic::Unknown);
         assert_eq!(sniff(&[]), Magic::Empty);
+        assert_eq!(sniff(&[0x78, 0x9C, 0x4B, 0xCA]), Magic::Zlib);
+        assert_eq!(sniff(&[0x78, 0x01, 0x00]), Magic::Zlib);
+        assert_eq!(sniff(b"PACK\x00\x00\x00\x02"), Magic::Binary);
+        assert_eq!(sniff(b"\x93NUMPY\x01\x00"), Magic::Binary);
+        assert_eq!(sniff(b"Salted__\x8a\x11\xf3\x9c\x00\x81\xfe\xd0"), Magic::Unknown, "encrypted output stays unrecognized");
         assert!(Magic::Zip.is_container() && !Magic::Text.is_container());
     }
 }

@@ -364,3 +364,67 @@ fn tags_gc_and_fsck_through_the_api() {
     assert!(sim.text("/project/README.md").contains("acme-ledger"), "current data is untouched");
     assert_eq!(sim.ok("fsck", json!({"data": true}))["ok"], true);
 }
+
+/// 良性的“高熵”工作负载不应被熔断：成批写出随机内容的新文件再删掉（临时文件、缓存、下载分片），
+/// 以及用新的随机内容改写原本就是随机内容的文件。
+#[test]
+fn temp_files_and_random_blobs_are_not_flagged() {
+    let mut sim = Sim::new();
+    let alice = sim.env.actor;
+    let job = sim.ok("sim.actor", json!({"comm": "downloader", "cmdline": "downloader --parts 40", "parent": alice}))["id"].as_u64().unwrap();
+    sim.ok("fs.mkdir", json!({"path": "/cache", "actor": job}));
+    for i in 0..40 {
+        let noise = sim.noise(4096, i);
+        sim.ok("fs.write", json!({"path": format!("/cache/part{i}.bin"), "base64": noise, "actor": job}));
+        sim.tick(10);
+    }
+    // 把分片改写一遍（随机 → 随机），再全部删掉。
+    for i in 0..6 {
+        let noise = sim.noise(4096, 1000 + i);
+        sim.ok("fs.write", json!({"path": format!("/cache/part{i}.bin"), "base64": noise, "actor": job}));
+        sim.tick(10);
+    }
+    for i in 0..40 {
+        sim.ok("fs.rm", json!({"path": format!("/cache/part{i}.bin"), "actor": job}));
+        sim.tick(5);
+    }
+    let st = sim.ok("guardian.status", json!({}));
+    assert_eq!(st["alerts"].as_array().unwrap().len(), 0, "{}", st["alerts"]);
+    assert_eq!(st["frozen"].as_array().unwrap().len(), 0);
+}
+
+/// “先在旁边写出密文、再删掉原文件”的做法同样会被熔断，并且回滚之后原文件全部回来、密文副本被清掉。
+#[test]
+fn copy_then_delete_pattern_is_frozen_and_rolled_back() {
+    let mut sim = Sim::new();
+    let alice = sim.env.actor;
+    let before = sim.snapshot("/project");
+    let job = sim.ok("sim.actor", json!({"comm": "packer", "cmdline": "./packer --all", "parent": alice}))["id"].as_u64().unwrap();
+    sim.tick(1000);
+    let mut replaced = 0;
+    let mut blocked = false;
+    for (i, (path, content)) in before.iter().enumerate() {
+        let size = content.len().max(600);
+        let noise = sim.noise(size, i as u64);
+        let w = sim.raw("fs.write", json!({"path": format!("{path}.enc"), "base64": noise, "actor": job}));
+        if w["ok"] == false {
+            blocked = true;
+            break;
+        }
+        let d = sim.raw("fs.rm", json!({"path": path, "actor": job}));
+        if d["ok"] == false {
+            blocked = true;
+            break;
+        }
+        replaced += 1;
+        sim.tick(150);
+    }
+    assert!(blocked, "the job must be stopped before it gets through every file");
+    assert!(replaced <= 6, "stopped after {replaced} files (of {})", before.len());
+    let st = sim.ok("guardian.status", json!({}));
+    let alert = st["alerts"][0].clone();
+    assert_eq!(alert["kind"], "ransomware");
+    let rb = sim.ok("guardian.rollback", json!({"alert": alert["id"]}));
+    assert_eq!(rb["conflicts"].as_array().unwrap().len(), 0, "{}", rb["conflicts"]);
+    assert_eq!(sim.snapshot("/project"), before, "originals are back and the .enc copies are gone");
+}

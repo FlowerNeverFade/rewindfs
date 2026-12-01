@@ -395,9 +395,16 @@ rewind dashboard                              # 打印仪表盘地址
 ### 6.1 守护进程的行为（评测与文档请以此为准）
 
 - **与内核协商的选项**：`default_permissions`、`noatime`；`FUSE_ATOMIC_O_TRUNC`、`FUSE_PARALLEL_DIROPS`、
-  `FUSE_AUTO_INVAL_DATA`、`FUSE_DO_READDIRPLUS` + `FUSE_READDIRPLUS_AUTO`、`FUSE_CACHE_SYMLINKS`；
+  `FUSE_DO_READDIRPLUS` + `FUSE_READDIRPLUS_AUTO`、`FUSE_CACHE_SYMLINKS`；
   `max_write` = `max_readahead` = 1 MiB，`max_background` = 64；每个线程一个克隆的 `/dev/fuse` 描述符（`clone_fd`）。
   打开文件时返回 `FOPEN_KEEP_CACHE`；目录项与属性的缓存时间 60 s（历史视图 300 s）。
+- **页缓存只靠显式失效，不开 `FUSE_AUTO_INVAL_DATA`**（M2.1 起；`--auto-inval` 可以打开它做对比实验）：
+  开启后，内核在 `write()` 时自己更新的 mtime 与用户态随后报告的 mtime 取自不同的时钟读数，几乎必然不相等，
+  于是刚写进页缓存的数据会在下一次 `getattr` 时被整个丢弃、再经 FUSE 读一遍（Linux `fuse_change_attributes`）。
+  我们对所有绕过内核的修改（restore、undo、Guardian 回滚、被拒绝的提交）都显式发送
+  `FUSE_NOTIFY_INVAL_INODE` / `INVAL_ENTRY`，因此不需要内核去“猜”。实测（1 GiB，/dev/shm）：写完立刻读回，
+  0.25 s（页缓存命中，零次 FUSE_READ）对 1.5 s（开启 auto-inval）。另外，提交后文件的 mtime 保持为
+  “最后一次写入的时间”，不会在提交时跳变。
 - **不开 writeback cache**（有意为之）：开启后内核把自己当作文件大小与 mtime 的唯一权威，而 restore / undo
   恰恰要在内核背后改文件；并且 WRITE 请求里的 pid 不再是真正的写入进程，进程级归因会失效。
   代价是每个 `write()` 系统调用对应一次 FUSE 往返，小块写入较慢。

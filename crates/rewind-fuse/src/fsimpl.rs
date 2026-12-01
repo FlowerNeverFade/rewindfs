@@ -350,6 +350,7 @@ impl RewindFs {
             let wb = st.wbuf.get_or_insert_with(|| WriteBuf::new(size));
             let before = wb.dirty_bytes();
             wb.truncate(0);
+            wb.mtime = Some(ctx.now);
             self.sh.track_dirty(before, wb.dirty_bytes());
             st.first_dirty.get_or_insert_with(Instant::now);
             st.last_write = Some(Instant::now());
@@ -382,6 +383,7 @@ impl RewindFs {
         let wb = st.wbuf.get_or_insert_with(|| WriteBuf::new(base));
         let before = wb.dirty_bytes();
         wb.truncate(size);
+        wb.mtime = Some(ctx.now);
         self.sh.track_dirty(before, wb.dirty_bytes());
         st.first_dirty.get_or_insert_with(Instant::now);
         st.last_write = Some(Instant::now());
@@ -457,14 +459,20 @@ impl RewindFs {
 impl Filesystem for RewindFs {
     fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
         // 能力协商：只申请内核支持的那些。
-        let wanted = [
+        let mut wanted = vec![
             InitFlags::FUSE_ATOMIC_O_TRUNC,  // O_TRUNC 随 open 一起到达：“清空 + 写入”只产生一个版本
             InitFlags::FUSE_PARALLEL_DIROPS, // 同一目录下的 lookup / readdir 可并行
-            InitFlags::FUSE_AUTO_INVAL_DATA, // mtime / 大小变化时内核自动丢弃过期的页缓存
             InitFlags::FUSE_DO_READDIRPLUS,  // readdir 顺带返回属性，ls -l 不必逐个 lookup
             InitFlags::FUSE_READDIRPLUS_AUTO,
             InitFlags::FUSE_CACHE_SYMLINKS,
         ];
+        // FUSE_AUTO_INVAL_DATA（内核发现 mtime 变了就丢弃页缓存）默认**不开**：
+        // 内核自己在 write() 时更新的 mtime 与我们随后报告的 mtime 取自不同的时钟读数，几乎必然不相等，
+        // 于是刚写进页缓存的数据会在下一次 getattr 时被整个丢掉、再从用户态读一遍。
+        // 而所有“绕过内核”的修改（恢复、撤销、被拒绝的提交）我们都会显式发送失效通知，不需要内核去猜。
+        if self.sh.cfg.auto_inval {
+            wanted.push(InitFlags::FUSE_AUTO_INVAL_DATA);
+        }
         let caps = config.capabilities();
         for flag in wanted {
             if caps.contains(flag) {
@@ -789,6 +797,7 @@ impl Filesystem for RewindFs {
             let wb = st.wbuf.as_mut().unwrap();
             let before = wb.dirty_bytes();
             wb.write(offset, data);
+            wb.mtime = Some(ctx.now);
             let mine = wb.dirty_bytes();
             drop(tb);
             let total = self.sh.track_dirty(before, mine);

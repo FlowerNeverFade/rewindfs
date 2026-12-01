@@ -99,6 +99,7 @@ pub struct Prepared {
     pub entropy: Option<f32>,
     pub shared: Option<f32>,
     stored_entropy: u8,
+    mtime: Option<TimeNs>,
     magic: Magic,
     old_magic: Magic,
     old_entropy: Option<f32>,
@@ -637,12 +638,15 @@ impl Fs {
             tx.sum.path2 = Some(join_path(&st.path_of(new_parent, None), new_name));
             tx.sum.size_before = v.size;
             tx.sum.size_after = v.size;
+            // 覆盖了一个已有文件时，Guardian 关心的是“被覆盖掉的是什么”。
+            let replaced = dst.filter(|_| !exchange).and_then(|d| st.inode(d).ok()).map(|i| i.latest());
+            let victim = replaced.unwrap_or(v);
             tx.obs = Some(ObsExtra {
                 parent: new_parent,
-                old_entropy: entropy_from_u8(v.entropy),
-                old_magic: Magic::from_u8(v.magic),
+                old_entropy: entropy_from_u8(victim.entropy),
+                old_magic: Magic::from_u8(victim.magic),
                 new_magic: Magic::from_u8(v.magic),
-                replaced: dst.is_some() && !exchange,
+                replaced: replaced.is_some(),
             });
             tx.exec(Prim::Unlink { parent, name: name.to_vec() })?;
             if let Some(d) = dst {
@@ -785,12 +789,17 @@ impl Fs {
         let magic = if new_size == 0 {
             Magic::Empty
         } else if let Some(o) = outs.first().filter(|o| o.idx == 0) {
-            match o.chunks.first() {
-                Some(c) => {
-                    let data = self.store.get(&c.hash)?;
-                    sniff(&data[..data.len().min(512)])
-                }
-                None => Magic::Unknown,
+            let head_len = new_size.min(512);
+            // 文件头就在写缓冲里时直接看缓冲（最常见的情况），否则才去块仓库取回第一块。
+            match wb.extents_in(0, head_len).next() {
+                Some((0, head)) if head.len() as u64 == head_len => sniff(head),
+                _ => match o.chunks.first() {
+                    Some(c) => {
+                        let data = self.store.get(&c.hash)?;
+                        sniff(&data[..data.len().min(512)])
+                    }
+                    None => Magic::Unknown,
+                },
             }
         } else {
             old_magic
@@ -815,6 +824,7 @@ impl Fs {
             entropy,
             shared,
             stored_entropy,
+            mtime: wb.mtime,
             magic,
             old_magic,
             old_entropy: entropy_from_u8(v.entropy),
@@ -843,7 +853,7 @@ impl Fs {
             tx.sum.shared = p.shared.map(ratio_to_u8).unwrap_or(U8_NA);
             tx.sum.flags = flags;
             tx.obs = Some(ObsExtra { parent, old_entropy: p.old_entropy, old_magic: p.old_magic, new_magic: p.magic, replaced: false });
-            tx.exec(Prim::SetContent { ino: p.ino, size: p.size, regions: p.regions, entropy: p.stored_entropy, magic: p.magic as u8, mtime: None })
+            tx.exec(Prim::SetContent { ino: p.ino, size: p.size, regions: p.regions, entropy: p.stored_entropy, magic: p.magic as u8, mtime: p.mtime })
         })?;
         self.run_pending_rollback(ctx.now);
         Ok(CommitInfo { seq, size, new_bytes })

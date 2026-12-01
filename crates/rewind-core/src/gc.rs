@@ -414,6 +414,25 @@ impl Fs {
         st.ops_base = horizon;
         st.horizon = horizon;
         st.tags.retain(|_, v| v.0 >= horizon);
+        // 操作者表按编号定位，不能删项；但那些只出现在已遗忘历史里的操作者，
+        // 可以丢掉最占内存的部分（可执行文件路径与命令行），只留下进程号与命令名。
+        let mut keep: HashSet<ActorId> = st.ops.iter().map(|o| o.actor).collect();
+        keep.extend(st.inodes.values().flat_map(|i| i.versions.iter().map(|v| v.actor)));
+        keep.extend(self.guard.alerts().iter().map(|a| a.actor));
+        let mut frontier: Vec<ActorId> = keep.iter().copied().collect();
+        while let Some(id) = frontier.pop() {
+            if let Some(a) = st.actor(id) {
+                for up in [a.parent, Some(a.root)].into_iter().flatten() {
+                    if keep.insert(up) {
+                        frontier.push(up);
+                    }
+                }
+            }
+        }
+        for a in st.actors.iter_mut().filter(|a| !keep.contains(&a.id) && a.label.is_none()) {
+            a.exe = String::new();
+            a.cmdline = String::new();
+        }
         // ④ 重新统计。
         st.versions_total = st.inodes.values().map(|i| i.versions.len() as u64).sum();
         st.recompute_history_bytes();

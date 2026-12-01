@@ -306,3 +306,50 @@ fn partial_commits_count_as_one_save() {
     let fs = Fs::open(be, small_chunk_opts(), T0).unwrap();
     assert_eq!(fs.state().history_bytes, 1_100_000, "recomputed total must match the incremental one");
 }
+
+/// 提交之后，文件的 mtime 仍然是“最后一次写入”的时间，而不是提交发生的时间。
+/// （内核靠 mtime 判断页缓存是否有效；如果提交让 mtime 跳变，刚写入的数据就得重新读一遍。）
+#[test]
+fn commit_keeps_the_last_write_time_as_mtime() {
+    use rewind_core::wbuf::WriteBuf;
+    let mut fs = Fs::in_memory(small_chunk_opts(), T0);
+    let ino = fs.create(&Ctx::new(T0, 0), ROOT_INO, b"f", Kind::File, 0o644, 0, None).unwrap();
+    let wrote_at = T0 + 3 * SEC;
+    let committed_at = T0 + 8 * SEC;
+    let mut wb = WriteBuf::new(0);
+    wb.write(0, b"hello");
+    wb.mtime = Some(wrote_at);
+    fs.commit_buf(&Ctx::new(committed_at, 0), ino, &wb, 0).unwrap();
+    let st = fs.stat(ino, None).unwrap();
+    assert_eq!(st.attr.mtime, wrote_at, "mtime is when the data was written");
+    assert_eq!(st.attr.ctime, committed_at, "ctime is when the version was committed");
+    // 没有提供写入时间的调用方（API、测试）照旧使用提交时间。
+    fs.write_at(&Ctx::new(T0 + 20 * SEC, 0), ino, 5, b" world").unwrap();
+    assert_eq!(fs.stat(ino, None).unwrap().attr.mtime, T0 + 20 * SEC);
+}
+
+/// 回收历史时，只出现在已遗忘历史里的操作者丢掉命令行等大字段，仍被引用的保持完整。
+#[test]
+fn gc_trims_actors_that_only_appear_in_forgotten_history() {
+    let mut h = Harness::new(Fs::in_memory(small_chunk_opts(), T0), 11);
+    let long_cmd = "oneshot --with-a-very-long-command-line ".repeat(8);
+    let oneshot = h.fs.register_actor(4242, 0, "oneshot", "/usr/bin/oneshot", &long_cmd, None, None, None).unwrap();
+    let keeper = h.fs.register_actor(4243, 0, "keeper", "/usr/bin/keeper", "keeper --stays", None, None, None).unwrap();
+    h.create("/scratch").unwrap();
+    h.actor = oneshot;
+    h.write_file("/scratch", b"written by the one-shot process").unwrap();
+    h.actor = keeper;
+    h.write_file("/scratch", b"overwritten by the keeper").unwrap();
+    h.create("/kept").unwrap();
+    for _ in 0..30 {
+        h.step(None);
+    }
+    let horizon = h.fs.head();
+    h.fs.gc(horizon, false).unwrap();
+    let st = h.fs.state();
+    let (a, b) = (st.actor(oneshot).unwrap(), st.actor(keeper).unwrap());
+    assert_eq!((a.comm.as_str(), a.pid), ("oneshot", 4242), "identity is kept");
+    assert!(a.cmdline.is_empty() && a.exe.is_empty(), "bulky fields of a forgotten actor are dropped");
+    assert_eq!(b.cmdline, "keeper --stays", "an actor that still owns a live version stays intact");
+    h.check_fsck("after gc");
+}

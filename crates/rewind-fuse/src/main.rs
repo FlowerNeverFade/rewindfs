@@ -39,6 +39,7 @@ RewindFS —— 给文件系统一颗后悔药
       --commit-idle <ms>   写入停顿多久后自动提交为一个版本（默认 2000）
       --cache-mb <n>       数据块缓存大小（默认 512）
       --no-compress        不压缩
+      --auto-inval         申请 FUSE_AUTO_INVAL_DATA（默认不开；用于对比实验）
       -f, --foreground     前台运行
   rewind umount <mountpoint>
 
@@ -94,6 +95,7 @@ fn cmd_mount(a: &Args) -> Result<(), String> {
         m.cache_mb = v.parse().map_err(|_| "bad --cache-mb")?;
     }
     m.compress = !a.flag(&["no-compress"]);
+    m.auto_inval = a.flag(&["auto-inval"]);
     m.foreground = a.flag(&["f", "foreground"]);
     mount::run(m)
 }
