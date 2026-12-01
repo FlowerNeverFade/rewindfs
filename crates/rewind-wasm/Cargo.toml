@@ -1,0 +1,13 @@
+[package]
+name = "rewind-wasm"
+description = "RewindFS 内核的 WebAssembly 导出（浏览器演示用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rewind-core = { workspace = true }

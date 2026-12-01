@@ -1,0 +1,18 @@
+[package]
+name = "rewind-core"
+description = "RewindFS 内核：纯 Rust、无 unsafe、可编译到 WebAssembly 的版本化文件系统引擎"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3 = { workspace = true }
+lz4_flex = { workspace = true }
+crc32fast = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"

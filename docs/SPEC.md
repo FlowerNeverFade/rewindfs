@@ -1,0 +1,408 @@
+# RewindFS 设计规格（团队内部契约）
+
+> 本文件是各并行工作流（内核实现 / 展示网页 / 文档 / PPT / 视频）之间的**唯一契约**。
+> 第 4 节的 JSON API 是 Rust 内核与前端之间的接口：内核保证按此实现，前端按此开发（可先用 mock）。
+> 视觉规范见 `docs/BRAND.md`。
+
+## 1. 一句话
+
+RewindFS 是一个基于 Rust + FUSE（`fuser` 0.19，即 `fuse-rs` 的官方继任分支）的用户态文件系统：
+**每次保存自动成为一个版本（写时复制 + 内容定义分块去重 + 压缩），每个操作记到发起进程，
+异常行为实时熔断，任意文件 / 目录 / 某进程的全部改动都能倒带。**
+
+## 2. 仓库布局与目录归属
+
+```
+rewindfs/
+├── Cargo.toml                 # workspace
+├── crates/
+│   ├── rewind-core/           # 纯 Rust 内核，无 OS 依赖，#![forbid(unsafe_code)]，可编译到 wasm32
+│   ├── rewind-fuse/           # fuser 适配层 + 守护进程 + HTTP API + CLI（二进制名 rewind）
+│   ├── rewind-wasm/           # 内核的 WebAssembly 导出（浏览器演示用）
+│   └── rewind-bench/          # 基准与负载生成（含勒索软件模拟器）
+├── web/                       # 展示网页 + 实时仪表盘（同一套前端，两种驱动）
+├── bench/                     # 评测脚本与结果（results/*.json|csv，图表）
+├── docs/                      # SPEC / BRAND / 设计文档
+├── scripts/                   # 一键演示、开发脚本
+└── assets/                    # 品牌资产、插图（各交付物共用）
+```
+
+**写入归属（并行会话必须遵守，避免互相覆盖）：**
+
+| 目录 | 归属会话（简称） |
+|---|---|
+| `crates/rewind-core/**`, `crates/rewind-fuse/**`, `crates/rewind-wasm/**`, `Cargo.toml`, `Cargo.lock`, `scripts/**`, `docs/**` | 主会话 `main`（内核作者 + 总协调） |
+| `crates/rewind-bench/**`, `bench/**` | 测试与评测 `bench` |
+| `web/**`, `assets/brand/**`, `<工作区>\_work\web\**` | 展示网页 `web` |
+| `assets/figures/**`, `<工作区>\_work\doc\**` | 说明文档 `doc` |
+| `<工作区>\_work\ppt\**` | 讲解 PPT `ppt` |
+| `<工作区>\_work\video\**` | 宣传视频 `video` |
+| `<工作区>\_work\research\**`, `<工作区>\_work\tools\**` | 主会话（调研结果与公用小工具；其它会话只读 / 只调用） |
+| `<工作区>\交付物\**` | 仅主会话在最后汇总 |
+
+别人的目录一律只读；需要别人目录里的改动时，发消息给主会话转达。
+git 只由主会话提交；其它会话**不要执行任何 git 命令**。协作细则见第 8 节。
+
+## 3. 架构总览
+
+```
+ 用户进程 (bash / vim / cargo / AI Agent / 勒索软件 …)
+      │  open/read/write/unlink/rename …（系统调用）
+┌─────▼──────────────────────────────── 内核态 ────────────────────────────────┐
+│  VFS ──► fuse.ko ──► 请求队列 ──► /dev/fuse  ◄── 页缓存 / dentry 缓存          │
+└─────┬─────────────────────────────────────────────────────────────▲──────────┘
+      │ FUSE 协议 (ABI 7.x)：LOOKUP/GETATTR/READ/WRITE/…             │ NOTIFY_INVAL_*
+┌─────▼──────────────────────────────── 用户态 ──────────────────────┴─────────┐
+│ rewind-fuse  fuser::Filesystem 适配（N 个事件循环线程，&self + 内部可变性）    │
+│   · ino/句柄映射 · 进程归因(/proc/<pid>) · 虚拟目录 /.rewind · 内核缓存失效通知 │
+│   · HTTP API + 仪表盘 · CLI                                                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ rewind-core（纯 Rust，无 unsafe，可编译为 WebAssembly）                        │
+│   ① 命名空间 + MVCC 元数据   每个 inode 一条版本链；目录项带 [born, died) 区间 │
+│   ② 写缓冲 + 提交            脏区间 → 4 MiB 逻辑区 → FastCDC → BLAKE3 → LZ4     │
+│   ③ 内容寻址块仓库           追加写段文件 + 内存索引 + CRC + LRU 缓存 + 段清理   │
+│   ④ 事务日志 (WAL)           每个操作 = 一个带全局序号 seq 的事务，重放即恢复    │
+│   ⑤ 时间旅行                 任意 seq 的只读视图 / diff / restore / 按进程 undo │
+│   ⑥ Guardian                 熵 + 相似度 + 速率 → 评分 → 告警 / 冻结 / 回滚     │
+│   ⑦ JSON API                 CLI、HTTP、WASM 共用同一个分发器                   │
+└──────────────────────────────────────────────────────────────────────────────┘
+      │ Backend trait（MemBackend：测试 / 浏览器；DirBackend：磁盘目录）
+      ▼
+  store/  chunks-000001.seg …   journal-000000000001.log …   MANIFEST
+```
+
+关键概念（前端展示时请使用这些术语）：
+
+- **seq**：全局单调递增的操作序号。每个变更操作（创建、提交写入、删除、重命名、改属性、恢复…）占一个 seq。`seq = 0` 是空文件系统。**“时间点”在系统内部就是一个 seq**，墙上时间只是它的标签。
+- **版本（version）**：某个 inode 在某个 seq 之后的完整状态（属性 + 内容的块列表）。文件每次“提交”（close / fsync / 缓冲超限 / 空闲超时）产生一个版本。
+- **Actor**：发起操作的进程（pid + 启动时间 + comm + cmdline + 父 Actor）。Actor 之间构成进程树。
+- **块（chunk）**：FastCDC 切出的变长数据块（默认 min 4 KiB / avg 16 KiB / max 64 KiB），以 BLAKE3 哈希为地址；相同内容只存一份。
+- **区（region）**：文件按 4 MiB 定长切成逻辑区，每个区独立做 CDC；版本之间未修改的区直接共享。
+- **Guardian**：行为检测与熔断模块。
+
+## 4. JSON API（内核 ⇄ 前端 / CLI 的契约）
+
+统一调用形式：`call(method: string, params: object) → result: object`。
+
+- 守护进程（实时模式）：`POST /api`，请求体 `{"method": "...", "params": {...}}`，
+  请求头 `Authorization: Bearer <token>`；成功返回 `{"ok": true, "result": {...}}`，
+  失败返回 `{"ok": false, "error": {"code": "ENOENT", "message": "..."}}`（HTTP 状态码仍为 200）。
+- WebAssembly（演示模式）：见第 5 节，同样的 `{"method","params"}` JSON 进、同样的响应 JSON 出。
+
+### 4.1 公共类型
+
+```ts
+type Seq  = number;                 // 全局操作序号
+type When = number | string;        // number = seq；string 见下
+// When 字符串语法："@123"(seq) | "30s" "5m" "2h" "1d"(相对现在往前) | ISO 时间 "2026-12-01T16:00:00"
+//                 | "HH:MM[:SS]"(今天) | 标签名 | "now"/"head"
+// 所有带 at/from/to 的结果都会返回解析后的 seq。
+
+interface Attr {
+  ino: number;
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number;            // 字节
+  mode: number;            // 权限位（十进制整数，如 420 = 0o644）
+  uid: number; gid: number; nlink: number;
+  mtime_ms: number; ctime_ms: number;
+  versions: number;        // 该 inode 的版本数
+}
+
+interface Actor {
+  id: number;              // Actor 编号（0 = 系统 / 未知）
+  pid: number; comm: string; exe: string; cmdline: string;
+  parent: number | null;   // 父 Actor id
+  label: string | null;    // `rewind run --name` 起的会话名
+  start_ms: number;
+  frozen: boolean;
+  ops: number;             // 该 Actor 自己的变更操作数
+  bytes_written: number;
+  score: number;           // 当前 Guardian 评分（0 = 正常）
+}
+
+type OpKind = "create" | "mkdir" | "symlink" | "link" | "write" | "truncate" | "setattr"
+            | "xattr" | "unlink" | "rmdir" | "rename" | "restore" | "undo" | "tag" | "gc";
+
+interface Op {
+  seq: Seq; time_ms: number; actor: number; kind: OpKind;
+  ino: number;
+  path: string;            // 操作发生时的绝对路径（以 "/" 开头）
+  path2?: string;          // rename 的目标路径；restore/undo 的说明
+  size_before: number; size_after: number;
+  bytes: number;           // write：本次提交写入的逻辑字节数
+  new_bytes: number;       // write：去重后真正新增的唯一字节数
+  entropy?: number;        // write：新内容的香农熵（0–8 bit/byte）
+  shared?: number;         // write：与上一版本共享的内容比例（0–1）
+  flags: string[];         // 子集：["partial","suspicious","denied","by-restore"]
+}
+
+interface Change {         // diff / restore / undo 共用
+  path: string;
+  change: "added" | "deleted" | "modified" | "renamed" | "type";
+  kind: "file" | "dir" | "symlink" | "other";
+  from_path?: string;      // renamed
+  size_from: number; size_to: number;
+}
+```
+
+### 4.2 只读查询
+
+| method | params | result |
+|---|---|---|
+| `info` | `{}` | `{name:"RewindFS", version, mode:"live"\|"wasm", now_ms, head_seq, mountpoint?:string, store?:string, config:{region_size, chunk_min, chunk_avg, chunk_max, codec:"lz4", guard_mode}}` |
+| `stats` | `{}` | 见 4.2.1 |
+| `resolve` | `{when}` | `{seq, time_ms}` |
+| `stat` | `{path, at?}` | `{exists:boolean, seq, path, attr?:Attr, target?:string(符号链接)}` |
+| `tree` | `{path, at?, compare?:When}` | `{seq, path, entries:[{name, attr:Attr, status?:"added"\|"modified"\|"deleted"\|"same"}]}`；给了 `compare` 时，`status` 表示 `at` 相对 `compare` 的差异，并且会把 `compare` 中有而 `at` 中没有的条目以 `status:"deleted"` 列出 |
+| `read` | `{path, at?, offset?=0, length?=65536}`（length ≤ 1 MiB） | `{seq, size, offset, length, binary:boolean, text?:string, base64?:string, eof:boolean}`；内容是合法 UTF-8 时给 `text`，否则给 `base64` |
+| `versions` | `{path}` 或 `{ino}` | `{ino, path, versions:[{seq, time_ms, actor, kind:OpKind, size, entropy?, chunks:number, new_bytes:number, exists:boolean}]}`（按 seq 升序；`exists=false` 表示该版本处于已删除状态） |
+| `chunks` | `{path, at?}` | `{seq, size, regions:number, chunks:[{offset, len, hash:string(16 位十六进制前缀), stored_len, shared:boolean}]}`；`shared` = 该块也出现在上一版本中 |
+| `log` | `{limit?=200, before_seq?, after_seq?, path?(前缀过滤), actor?, tree?:boolean(含子进程), kinds?:OpKind[]}` | `{head_seq, ops:Op[](按 seq 降序), actors:{[id]:Actor}}` |
+| `events` | `{since_seq, limit?=500}` | `{head_seq, ops:Op[](按 seq 升序, seq>since_seq), actors:{[id]:Actor}, alerts:Alert[](全部未结束的 + 最近结束的), frozen:number[]}` —— 前端轮询用 |
+| `timeline` | `{buckets?=120, from_seq?, to_seq?}` | `{from_seq, to_seq, from_ms, to_ms, buckets:[{seq_start, seq_end, t_ms, ops, writes, deletes, bytes, suspicious}]}` |
+| `diff` | `{from:When, to?:When="head", path?="/" , limit?=2000}` | `{from_seq, to_seq, changes:Change[], summary:{added, deleted, modified, renamed, bytes_delta}, truncated:boolean}` |
+| `actors` | `{}` | `{actors:Actor[], roots:number[]}` |
+| `tags` | `{}` | `{tags:[{name, seq, time_ms}]}` |
+| `guardian.status` | `{}` | `{mode:"off"\|"alert"\|"freeze"\|"rollback", config:GuardConfig, alerts:Alert[], frozen:number[]}` |
+
+#### 4.2.1 `stats` 结果
+
+```ts
+{
+  head_seq: Seq,
+  inodes_live: number, files_live: number, dirs_live: number,
+  versions_total: number, ops_total: number, actors_total: number,
+  logical_live_bytes: number,      // 当前可见文件大小之和
+  logical_history_bytes: number,   // 所有版本大小之和（“如果每个版本都整份保存”）
+  unique_bytes: number,            // 去重后唯一块的原始字节数
+  stored_bytes: number,            // 压缩后实际落盘字节数
+  chunks: number,
+  dedup_ratio: number,             // logical_history_bytes / unique_bytes
+  compression_ratio: number,       // unique_bytes / stored_bytes
+  overall_ratio: number,           // logical_history_bytes / stored_bytes
+  journal_bytes: number,
+  cache: {hits: number, misses: number, bytes: number},
+  chunk_size_hist: number[],       // 16 个桶：[0,4K) [4K,8K) … 每 4 KiB 一档，最后一档为 ≥60K
+  perf?: {[op: string]: {count: number, p50_us: number, p99_us: number}}   // 仅 live 模式
+}
+```
+
+#### 4.2.2 Guardian 类型
+
+```ts
+interface GuardConfig {
+  window_ms: number;        // 滑动窗口，默认 10000
+  threshold: number;        // 触发阈值（评分），默认 8
+  min_files: number;        // 至少涉及多少个不同文件，默认 5
+  entropy_high: number;     // 视为“像密文”的熵，默认 7.2
+  entropy_low: number;      // 视为“像明文”的上限，默认 6.5
+  mass_delete: number;      // 窗口内删除数达到即告警，默认 200
+}
+interface Alert {
+  id: number; time_ms: number;
+  kind: "ransomware" | "mass_delete";
+  actor: number;            // 被判定的 Actor（子树的根）
+  score: number; files: number;
+  first_seq: Seq; last_seq: Seq;
+  sample_paths: string[];   // 最多 8 条
+  reasons: string[];        // 人类可读的判定理由，如 "12 个文件被高熵内容整体覆写（共享率 0%）"
+  state: "active" | "released" | "rolled_back";
+}
+```
+
+### 4.3 变更类
+
+| method | params | result |
+|---|---|---|
+| `restore` | `{path, at:When, dry_run?:boolean}` | `{seq:Seq\|null, at_seq, changes:Change[], summary:{files, dirs, deleted, bytes}}` —— 把 `path`（文件或整棵子树）恢复到 `at` 时刻的状态；恢复本身是一个新事务（可再被撤销） |
+| `undo` | `{actor:number, tree?:boolean=true, since?:When, until?:When, dry_run?:boolean}` | `{seq:Seq\|null, undone_ops:number, changes:Change[], conflicts:[{path, reason}]}` —— 只撤销指定 Actor（及其子进程）的改动；若别的 Actor 之后又改过同一对象则记为冲突并跳过 |
+| `tag` | `{name}` | `{name, seq, time_ms}` |
+| `guardian.release` | `{alert:number}` 或 `{actor:number}` | `{ok:true}` —— 放行（解冻） |
+| `guardian.rollback` | `{alert:number}` | 同 `undo` 的结果 |
+| `guardian.config` | `Partial<GuardConfig> & {mode?}` | `{mode, config:GuardConfig}` |
+| `gc` | `{keep_ms?:number, keep_seq?:Seq, dry_run?:boolean}` | `{pruned_versions, pruned_ops, freed_bytes, segments_rewritten, horizon_seq}` |
+
+### 4.4 演示 / 仿真专用（`fs.*`、`sim.*`）
+
+WASM 模式下始终可用；实时模式下默认拒绝（`EPERM`），因为真实系统里文件操作走 FUSE 而不是 API。
+
+| method | params | result |
+|---|---|---|
+| `sim.reset` | `{seed?:"empty"\|"project"}` | `{head_seq}` —— 重建一个空文件系统；`project` 会预置一个示例工程（见 5.3） |
+| `sim.clock` | `{now_ms?:number, advance_ms?:number}` | `{now_ms}` —— WASM 没有系统时钟，由宿主设置/推进模拟时间；之后的操作都以它为时间戳 |
+| `sim.actor` | `{comm, cmdline?, parent?:number, pid?:number, label?:string}` | `{id, pid}` —— 注册一个模拟进程 |
+| `fs.mkdir` | `{path, parents?:boolean, actor?}` | `{seq, attr}` |
+| `fs.write` | `{path, text?:string, base64?:string, append?:boolean, offset?:number, truncate?:boolean=true, actor?}` | `{seq, attr, op:Op}` —— 写入并立即提交（等价于 open+write+close）；`truncate` 默认 true 表示整体替换，给了 `offset` 或 `append` 时为局部写 |
+| `fs.rm` | `{path, recursive?:boolean, actor?}` | `{seq, removed:number}` |
+| `fs.mv` | `{from, to, actor?}` | `{seq}` |
+| `fs.chmod` | `{path, mode, actor?}` | `{seq, attr}` |
+| `fs.symlink` | `{path, target, actor?}` | `{seq, attr}` |
+
+被冻结的 Actor 调用任何变更方法都会失败：`{code:"EROFS", message:"actor frozen by guardian (alert #N)"}`。
+
+### 4.5 错误码
+
+`ENOENT` `EEXIST` `ENOTDIR` `EISDIR` `ENOTEMPTY` `EINVAL` `EROFS` `EPERM` `ENOSPC` `EIO` `ESTALE`（历史已被 GC）`ENAMETOOLONG`。
+
+## 5. WebAssembly 接口（浏览器演示）
+
+产物：`web/public/rewind_core.wasm`（由主会话构建后放入；约 300–600 KB）。无 wasm-bindgen，纯 C ABI：
+
+```ts
+// 导出函数
+rw_alloc(len: number): number                    // 在线性内存里分配 len 字节，返回指针
+rw_free(ptr: number, len: number): void
+rw_call(ptr: number, len: number): bigint        // 入参：UTF-8 JSON {"method","params"} 的 (ptr,len)
+                                                 // 返回：(resp_ptr << 32n) | resp_len ，响应是 UTF-8 JSON
+                                                 // 读完后调用 rw_free(resp_ptr, resp_len)
+// 无任何 import（不需要传 importObject）
+```
+
+参考封装（前端可直接用）：
+
+```js
+export async function loadRewind(bytes /* ArrayBuffer */) {
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const ex = instance.exports, enc = new TextEncoder(), dec = new TextDecoder();
+  return function call(method, params = {}) {
+    const req = enc.encode(JSON.stringify({ method, params }));
+    const p = ex.rw_alloc(req.length);
+    new Uint8Array(ex.memory.buffer, p, req.length).set(req);
+    const packed = ex.rw_call(p, req.length);          // BigInt
+    ex.rw_free(p, req.length);
+    const rp = Number(packed >> 32n), rl = Number(packed & 0xffffffffn);
+    const text = dec.decode(new Uint8Array(ex.memory.buffer, rp, rl));
+    ex.rw_free(rp, rl);
+    const resp = JSON.parse(text);
+    if (!resp.ok) { const e = new Error(resp.error.message); e.code = resp.error.code; throw e; }
+    return resp.result;
+  };
+}
+```
+
+要点：
+
+- 每次调用后 `memory.buffer` 可能因增长而失效，务必在调用之后重新取 `ex.memory.buffer`。
+- 为了支持 `file://` 双击离线打开，构建时把 `.wasm` 以 base64 内联进最终的单文件 HTML。
+- 在主会话交付真实 `.wasm` 之前，前端用一个实现了第 4 节同一接口的 **JS mock 驱动**开发；
+  真实驱动与 mock 驱动实现同一个 `call(method, params)` 接口，可用 URL 参数 `?driver=mock|wasm|live` 切换。
+
+### 5.3 `sim.reset {seed:"project"}` 预置内容
+
+一个小型示例工程，根目录 `/`，初始 Actor 为 `alice`（`bash`，pid 1000）：
+
+```
+/project/README.md  /project/Cargo.toml  /project/src/{main.rs,lib.rs,config.rs,db.rs,auth.rs}
+/project/tests/{basic.rs,auth.rs}  /project/docs/{design.md,api.md}  /project/data/{users.csv,orders.csv,report.txt}
+/project/.env  /notes/todo.md  /notes/meeting-2026-11-28.md  /photos/{readme.txt}
+```
+
+约 18 个文件、60–80 KB 文本，带若干历史版本（预置 10 分钟的“正常工作”历史：若干次编辑提交），
+以便一打开页面时间轴上就有内容。
+
+## 6. 命令行（供文档 / PPT / 视频 / 网页里的终端演示引用）
+
+```
+rewind mount <store> <mountpoint> [--http 127.0.0.1:7878] [--threads N] [--guard off|alert|freeze|rollback] [-f]
+rewind status                          # 容量、去重率、压缩率、版本数
+rewind log [path] [-n 50] [--actor PID] [--since 10m] [--follow]
+rewind versions <file>                 # 一个文件的全部版本
+rewind diff <when> [<when2>] [path]    # 两个时刻之间改了什么
+rewind cat <file> --at <when>          # 读取旧版本（也可直接读 <mnt>/.rewind/at/<when>/<file>）
+rewind restore <path> --at <when> [--dry-run]
+rewind undo --actor <PID|id> [--since <when>] [--dry-run]
+rewind run [--name NAME] -- <command…> # 把一条命令（如 AI Agent）作为“可撤销会话”运行，结束后打印改动清单
+rewind actors                          # 进程视角：谁改了什么
+rewind guard status | release <id> | rollback <id> | mode <mode>
+rewind tag <name>
+rewind gc --keep 7d
+rewind fsck <store>
+```
+
+挂载点内的“时间机器目录”（用普通 `ls` / `cat` / `diff` / `cp` 就能访问历史，无需专用工具）：
+
+```
+<mnt>/.rewind/at/5m/…            五分钟前的整棵树（只读）
+<mnt>/.rewind/at/@1042/…         第 1042 号操作之后的整棵树
+<mnt>/.rewind/at/2026-12-01T16:00:00/…
+<mnt>/.rewind/status   <mnt>/.rewind/log   <mnt>/.rewind/endpoint
+```
+
+## 7. 评测口径（文档 / PPT / 网页 / 视频引用同一份数据）
+
+所有数字来自 `bench/results/*.json`，由主会话在服务器（128 核 / 1 TB 内存 / NVMe，Ubuntu 22.04，Linux 6.8）上实测产生：
+
+- **功能正确性**：单元测试、性质测试（与参考模型逐操作比对）、差分测试（对同一随机操作序列比较 RewindFS 挂载点与 tmpfs 的结果）、真实负载（git / cargo build / tar / sqlite）。
+- **崩溃一致性**：故障注入（任意写入点断电）+ `kill -9` 后重新挂载校验。
+- **性能**：顺序读写吞吐、随机读写、元数据操作（create/stat/unlink）、真实负载耗时；对比 原生文件系统 / 纯 FUSE 透传 / RewindFS。
+- **空间**：多版本源码树与大文件修改场景下的去重率、压缩率；定长分块 vs FastCDC 的对比。
+- **时间旅行**：快照为 O(1)（无显式快照操作）；不同规模下 restore / undo 的耗时。
+- **Guardian**：多种勒索模拟（原地加密 / 加密后删除原文件 / 改扩展名 / 多进程 / 间歇加密）的检测时延与“被加密文件数 → 最终丢失文件数（应为 0）”；良性负载（编译、解压、git、gzip）的误报情况。
+
+## 8. 并行协作约定
+
+### 8.1 共享产物：谁产出、放哪里、谁在用
+
+| 产物 | 位置 | 产出方 | 使用方 |
+|---|---|---|---|
+| 品牌资产（logo / 字标 / favicon） | `rewindfs/assets/brand/` | web | doc / ppt / video |
+| 原理图、架构图（SVG 源 + PNG，浅色与深色两套） | `rewindfs/assets/figures/` | doc | ppt / video / web |
+| 网页界面截图（1920×1080） | `<工作区>\_work\web\shots\` | web | doc / ppt / video |
+| 评测数据（**唯一数字来源**） | `rewindfs/bench/results/summary.json` 及同目录明细 | bench | web / doc / ppt / video |
+| 评测图表（浅色与深色两套） | `rewindfs/bench/figures/` | bench | doc / ppt / video |
+| 真实终端演示录制（asciicast v2，`*.cast`） | `rewindfs/bench/results/demos/` | bench | web / doc / ppt / video |
+| 背景调研（带来源的事实） | `<工作区>\_work\research\background.md` | main | 全部 |
+| Office 渲染工具（docx / pptx → PDF → PNG） | `<工作区>\_work\tools\office2pdf.py` | main | doc / ppt |
+| 内核发布版（二进制 + 源码快照） | 服务器 `/dev/shm/rewindfs-oscourse/stable/` | main | bench / video |
+| 浏览器内核 | `rewindfs/web/public/rewind_core.wasm` | main | web |
+
+产出方把东西放到位后，在给主会话的汇报里写明；主会话负责转告使用方。
+
+### 8.2 里程碑（由主会话用消息通知）
+
+| 代号 | 含义 | 之后谁可以做什么 |
+|---|---|---|
+| **M1** | `rewind-core` 可编译、单元测试通过、内核 API 稳定 | doc 写代码走读章节；bench 写基于内核库的微基准 |
+| **M2** | `stable/bin/rewind` 发布，可挂载，CLI 与 HTTP API 可用 | bench 跑全套评测并录制真实演示 |
+| **M3** | `web/public/rewind_core.wasm` 到位 | web 切换到真实内核 |
+| **M4** | `bench/results/summary.json` 出炉（由 bench 宣布） | web / doc / ppt / video 替换全部 `TODO(bench)` |
+| **M5** | 各交付物初版齐备 | 主会话验收，汇总到 `<工作区>\交付物\` |
+
+里程碑到来之前，各会话先做不依赖它的部分（结构、版式、流水线、对照组、占位），不要停下来等。
+
+### 8.3 服务器使用规则
+
+- 只有 `bench-host` 可用：`ssh -o BatchMode=yes bench-host '…'`。Ubuntu 22.04，Linux 6.8，128 核 / 1 TB 内存，
+  普通用户、**没有 sudo**。访问不了 github.com / crates.io，只能走清华 TUNA 与 rsproxy.cn 镜像
+  （`apt-get download <包>` 可用，再 `dpkg -x` 解到自己目录）。**这是多人共用的机器**，别人的任务在跑。
+- 磁盘几乎全满，统一用内存盘。总目录 `/dev/shm/rewindfs-oscourse/`（**占的是内存**，全体合计 ≤ 60 GB）：
+
+  ```
+  /dev/shm/rewindfs-oscourse/
+  ├── env.sh  rustup/  cargo/   共享 Rust 工具链（1.100），只读使用：source /dev/shm/rewindfs-oscourse/env.sh
+  ├── src/  target/             主会话专用
+  ├── stable/                   主会话发布：bin/rewind、src.tar.gz、VERSION（只读）
+  ├── eval/                     bench 会话专用
+  └── video/                    video 会话专用（如需）
+  ```
+
+  需要真实磁盘（NVMe）做对比时用 `/data3/user/rewindfs-eval/`（bench 专用，≤ 30 GB）。
+- 各会话构建时必须把 `CARGO_TARGET_DIR` 指到自己的子目录（`env.sh` 默认指向主会话的 `target/`）。
+- 机器没有开 `user_allow_other`：挂载不能用 `allow_other` / `allow_root` / `auto_unmount`。
+  挂载点必须自己 `fusermount3 -u <挂载点>` 卸载；进程被杀后残留的死挂载同样要卸载。
+- **用完即清**：结束前卸载自己的全部挂载点、杀掉自己起的进程、`rm -rf` 自己的子目录，并在汇报里写明已清理。
+  不要碰别人的目录、别人的进程，也不要改家目录下的任何配置。
+- 压测并发度 ≤ 32 线程；不要长时间占满 CPU / 内存。
+
+### 8.4 数字与事实
+
+- 性能、空间、检测效果等**一切数字**只来自 `bench/results/`（或自己实测且可复现并写明方法）。
+  暂缺的一律写 `TODO(bench)`，并在汇报里集中列出，等 M4 后替换。不得编造，不得“估计”。
+- 真实事件、论文结论、第三方数据只用 `_work/research/background.md` 里带来源的条目，并保留出处。
+- 对作品的局限如实书写（例如 FUSE 的用户态切换开销、未实现的 POSIX 特性）。
+
+### 8.5 汇报
+
+- 到里程碑或遇到阻塞时给主会话发消息：做了什么、产物路径、怎么验证的、已知问题、需要谁配合。
+- 契约（本文件、BRAND.md）有疑问或想改：先按最合理的理解继续做，同时把建议发给主会话；
+  改动以主会话在本文件落笔为准。

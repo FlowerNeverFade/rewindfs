@@ -1,0 +1,14 @@
+[package]
+name = "rewind-fuse"
+description = "RewindFS 的 FUSE 适配层、守护进程与命令行（二进制名 rewind）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rewind"
+path = "src/main.rs"
+
+[dependencies]
+rewind-core = { workspace = true }

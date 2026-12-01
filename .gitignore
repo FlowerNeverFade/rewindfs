@@ -1,0 +1,7 @@
+target/
+**/node_modules/
+*.tmp
+*.log
+bench/corpus/
+.DS_Store
+Thumbs.db
