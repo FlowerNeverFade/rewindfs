@@ -217,13 +217,15 @@ def build(s, results_dir):
                 smp = ((ex[0]["verify"].get("check") or {}).get("violation_samples") or [{}])[0]
                 r.p(f"**评测工具自己出过的一次错，如实记在这里。** 本版（M2.5）第一次运行这项测试时，有 {len(fbad)} 轮核对失败。排查的结论是负载生成器的缺陷，而不是文件系统丢了数据："
                     f"这 {len(fbad)} 轮无一例外都紧跟在“负载进程没有自己停下、被脚本超时杀掉”的回合之后（{killed} / {len(fbad)}）；"
-                    f"其中一轮里文件系统的事务序号从头到尾没有动过（@{ex[0]['verify'].get('head_seq')}），负载的日志里却把同一个文件“确认”到了第 {n(smp.get('last_acknowledged_version'))} 版——"
-                    "这些写入不可能经过了被测文件系统。原因是：守护进程被杀、挂载点被卸载之后，按**路径**访问文件的负载进程并不会出错，它落到了挂载点底下的那个普通目录里，在那里继续写、"
+                    f"其中一轮里文件系统的事务序号从头到尾没有动过（@{ex[0]['verify'].get('head_seq')}），负载的日志里却把同一个文件“确认”到了第 {n(smp.get('last_acknowledged_version'))} 版"
+                    "（正常只有一两百版）；其余几轮里“丢失”的文件都集中在一两个线程名下——这些写入不可能经过了被测文件系统。原因是：守护进程被杀、挂载点被卸载之后，按**路径**访问文件的负载进程并不会出错，它落到了挂载点底下的那个普通目录里，在那里继续写、"
                     "继续 fsync、继续记“已确认”。修正之后，负载只在启动时按路径打开一次自己的目录，此后一律相对于那个目录描述符操作（`openat` / `renameat` / `unlinkat`）："
                     "文件系统一断开，每个操作都得到 `ENOTCONN`，负载随即停下；评测脚本等负载就绪才开始倒计时，并在每次挂载前检查挂载点底下是空的。"
                     f"上表是修正之后整项重跑的结果（负载被脚本超时杀掉的回合 {tot.get('loads_killed_by_harness', '?')} 个，挂载点底下出现过文件的回合 {tot.get('rounds_with_files_under_mountpoint', '?')} 个）；"
-                    "第一次运行的原始记录留在 `results/defects/crash-m2.5-first-run.jsonl`。这个缺陷在更早的几轮评测里一直潜伏着（负载偶尔空转），"
-                    "只是没有碰上“倒计时比负载启动还短”的那一下；它只会造成误报，不会把真的丢数据漏过去。")
+                    "第一次运行的原始记录留在 `results/defects/crash-m2.5-first-run.jsonl`。这个缺陷在更早的几轮评测里一直潜伏着：每一版都有几个回合的负载在空转（被脚本超时杀掉），"
+                    "空转时每次失败都往确认日志里追加一行，日志越来越大，直到负载启动时读日志的时间超过了最短 0.3 秒的倒计时，线程才在挂载点已经卸载之后去建自己的目录、"
+                    "落到了底下的普通目录里（最后这一步是从“每回合的固定开销由 0.6 秒涨到 3 秒”推断的）。它造成的是误报——把没丢的判成丢了；"
+                    "修正之后负载不再空转，确认日志里也不再有从未到达文件系统的记录，核对比以前更严格。")
             old = sections.load(os.path.join(results_dir, "defects"), "crash-m2.3") or sections.load(os.path.join(results_dir, "m23"), "crash")
             if old:
                 bad = [x_ for x_ in old if x_.get("test") == "crash" and x_.get("round") and not (x_.get("verify") or {}).get("ok")]

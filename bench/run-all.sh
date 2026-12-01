@@ -35,7 +35,7 @@ chain_b() {
     run crash python3 bench/harness/crash.py --rounds 40 --gc-prob 0.5 --fresh
 }
 chain_c() {
-    run guardian python3 bench/harness/guardian.py --only detect,benign,cost --reps 5 --fresh
+    run guardian python3 bench/harness/guardian.py --only detect,multi,benign,cost --reps 5 --fresh
     run timetravel python3 bench/harness/timetravel.py --sizes 1000,10000,100000 --reps 3 --fresh
     run space-offline python3 bench/harness/space_offline.py
     run space python3 bench/harness/space.py --fresh

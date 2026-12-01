@@ -116,6 +116,25 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 - 全部评测在 M2.5 上重跑；M2.4 的性能原始记录留作对照（`results/defects/perf-m2.4.jsonl`，汇总在
   `summary.json` 的 `previous_version` 里）。
 
+### 3.3 评测工具自己出过的两次错
+
+测试工具也是软件，也会错。下面两处都是在 M2.5 的重跑里暴露的，都已修正并整项重跑；当时的原始记录留在
+`results/defects/`，报告的相应章节里有完整的说明。
+
+1. **崩溃测试的负载生成器会“假确认”**（`rwbench crashload`）。守护进程被杀、挂载点被卸载之后，按**路径**访问
+   文件的进程并不会出错——路径此时指向挂载点底下的那个普通目录。旧版负载在那里继续写、继续 fsync、继续往确认日志里
+   记“已确认”，重新挂载后这些“已确认”的版本当然不在文件系统里，于是被判为丢数据。识别它的证据：失败的回合里
+   文件系统的事务序号没有动过，负载的日志却把同一个文件确认到了上万版。修正：负载只在启动时按路径打开一次线程目录，
+   之后一律相对于那个描述符操作（`openat` / `renameat` / `unlinkat`），文件系统一断开就得到 `ENOTCONN` 并停下；
+   `--mount` 让它在挂载点不在时什么都不做；评测脚本等负载就绪才开始倒计时，并在每次挂载前检查挂载点底下是空的。
+   这个缺陷只会造成误报（把没丢的判成丢了），不会漏报。
+2. **Guardian 评测只回滚了第一条告警**（`harness/guardian.py`）。几个互不相干的进程同时进行时，偶尔会出现两条告警
+   （先越线的那个自己被冻结，其余的随后在外层汇合）；脚本原先只回滚第一条，就记下了“恢复后仍有 5 个文件不一致”。
+   修正：逐条回滚；并新增一项专门检查（`--only multi`）。
+
+教训与 3.1 相同：**不合常理的结果先怀疑测量工具**，并且要找到能区分“工具错了”与“被测对象错了”的证据，
+而不是哪个结论顺眼就信哪个。
+
 ## 4. 机器
 
 | | |
@@ -150,7 +169,7 @@ ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && (nohup setsid bash ben
 #   python3 bench/harness/correctness.py --seeds 12 --ops 2000 --undo-seeds 20 --fresh     差分测试 + 按进程撤销
 #   python3 bench/harness/crash.py --rounds 40 --gc-prob 0.5 --fresh                       kill -9 / 掉电（一半回合并发回收）
 #   python3 bench/harness/coretest.py --seeds 24 --ops 6000 --crash-rounds 200 --undo-rounds 40 --dir-seeds 6
-#   python3 bench/harness/guardian.py --only detect,benign,cost --reps 5 --fresh           Guardian 检出 / 误报 / 代价
+#   python3 bench/harness/guardian.py --only detect,multi,benign,cost --reps 5 --fresh     Guardian 检出 / 多条告警 / 误报 / 代价
 #   python3 bench/harness/timetravel.py --sizes 1000,10000,100000 --reps 3 --fresh         时间旅行与资源
 #   python3 bench/harness/space_offline.py && python3 bench/harness/space.py --fresh       空间（离线 + 挂载实测）
 #   python3 bench/harness/realworld.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 3 --fresh
