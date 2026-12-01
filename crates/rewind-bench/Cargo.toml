@@ -1,6 +1,6 @@
 [package]
 name = "rewind-bench"
-description = "RewindFS 的测试与评测工具集（由“测试与评测”会话维护）"
+description = "RewindFS 的测试与评测工具集"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

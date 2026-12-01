@@ -27,21 +27,17 @@ rewindfs/
 └── assets/                    # 品牌资产、插图（各交付物共用）
 ```
 
-**写入归属（并行会话必须遵守，避免互相覆盖）：**
+**写入归属（各条线各管各的目录，避免互相覆盖）：**
 
-| 目录 | 归属会话（简称） |
+| 目录 | 归属（简称） |
 |---|---|
-| `crates/rewind-core/**`, `crates/rewind-fuse/**`, `crates/rewind-wasm/**`, `Cargo.toml`, `Cargo.lock`, `scripts/**`, `docs/**` | 主会话 `main`（内核作者 + 总协调） |
+| `crates/rewind-core/**`, `crates/rewind-fuse/**`, `crates/rewind-wasm/**`, `Cargo.toml`, `Cargo.lock`, `scripts/**`, `docs/**` | 主线 `main`（内核 + 总协调） |
 | `crates/rewind-bench/**`, `bench/**` | 测试与评测 `bench` |
-| `web/**`, `assets/brand/**`, `<工作区>\_work\web\**` | 展示网页 `web` |
-| `assets/figures/**`, `<工作区>\_work\doc\**` | 说明文档 `doc` |
-| `<工作区>\_work\ppt\**` | 讲解 PPT `ppt` |
-| `<工作区>\_work\video\**` | 宣传视频 `video` |
-| `<工作区>\_work\research\**`, `<工作区>\_work\tools\**` | 主会话（调研结果与公用小工具；其它会话只读 / 只调用） |
-| `<工作区>\交付物\**` | 仅主会话在最后汇总 |
+| `web/**`, `assets/brand/**` | 展示网页 `web` |
+| `assets/figures/**` | 说明文档 `doc` |
 
-别人的目录一律只读；需要别人目录里的改动时，发消息给主会话转达。
-git 只由主会话提交；其它会话**不要执行任何 git 命令**。协作细则见第 8 节。
+别人的目录一律只读；需要别人目录里的改动时，由主线转达。git 只由主线提交。
+讲解 PPT、宣传视频与说明文档的源文件在仓库之外各自的工作目录里，成品单独交付。协作细则见第 8 节。
 
 ## 3. 架构总览
 
@@ -277,7 +273,7 @@ WASM 模式下始终可用；实时模式下默认拒绝（`EPERM`），因为�
 
 行为说明（前端做场景演示时会用到）：
 
-- **撤销的语义**（M2.3 起，评测会话的缺陷报告 #2）：对每个对象**只退到“别人最后留下的状态”为止**。
+- **撤销的语义**（M2.3 起，评测发现的缺陷 #2）：对每个对象**只退到“别人最后留下的状态”为止**。
   现在的内容是该 Actor 写的 → 回退到它这一串连续改动开始之前的版本；是别人写的 → 不动。无论哪种情况，
   该 Actor 更早的改动如果还压在别人的版本下面（A→B→A 交错修改同一个文件），这部分撤销不了，逐项报告在
   `conflicts` 里并计入 `skipped_ops`。撤销之后的每个对象要么保持现状、要么是历史上真实出现过的某个状态，
@@ -316,7 +312,7 @@ WASM 模式下始终可用；实时模式下默认拒绝（`EPERM`），因为�
 
 ## 5. WebAssembly 接口（浏览器演示）
 
-产物：`web/public/rewind_core.wasm`（由主会话构建后放入；约 0.7 MiB，0 个导入）。无 wasm-bindgen，纯 C ABI：
+产物：`web/public/rewind_core.wasm`（由 `scripts/build-wasm.sh` 构建后放入；约 0.7 MiB，0 个导入）。无 wasm-bindgen，纯 C ABI：
 
 ```ts
 // 导出函数
@@ -354,7 +350,7 @@ export async function loadRewind(bytes /* ArrayBuffer */) {
 
 - 每次调用后 `memory.buffer` 可能因增长而失效，务必在调用之后重新取 `ex.memory.buffer`。
 - 为了支持 `file://` 双击离线打开，构建时把 `.wasm` 以 base64 内联进最终的单文件 HTML。
-- 在主会话交付真实 `.wasm` 之前，前端用一个实现了第 4 节同一接口的 **JS mock 驱动**开发；
+- 在真实的 `.wasm` 到位之前，前端用一个实现了第 4 节同一接口的 **JS mock 驱动**开发；
   真实驱动与 mock 驱动实现同一个 `call(method, params)` 接口，可用 URL 参数 `?driver=mock|wasm|live` 切换。
 
 ### 5.3 `sim.reset {seed:"project"}` 预置内容
@@ -475,7 +471,7 @@ rewind dashboard                              # 打印仪表盘地址
   并且是 exec 出来的（子 shell 和管道里的循环是“一条命令”，不是“一个 shell”）。
   M2.2 及以前的规则是“会话首进程直接启动的每条命令是一个作业”，它默认会话首进程是交互式 shell；
   当一个脚本自己就是会话首进程（`ssh host ./x.sh`、`setsid`、`script -c`、cron）并且逐文件派生子进程时，
-  每个子进程各成一个作业，评分永远累计不起来（video 会话在真实挂载上发现的漏检）。
+  每个子进程各成一个作业，评分永远累计不起来（录制宣传片时在真实挂载上发现的漏检）。
   进程在登记之后才 `exec`（shell 先打开重定向的目标、再 exec 命令）的，随后的请求里会把名字更新为真正的程序。
   **登录会话**（M2.3 起）：每棵进程树的顶再往上挂一层它所在的 cgroup（systemd 系统上一次登录是一个
   `session-N.scope`，一个服务是一个 `xxx.service`；根 cgroup 不算）。这一层在操作者列表里是一个没有进程号的条目
@@ -491,8 +487,8 @@ rewind dashboard                              # 打印仪表盘地址
   内容与哈希相符的记录），只有最后一条完好记录之后的部分才当作崩溃留下的撕裂尾部截掉，已封存的段从不截断；
   读到坏块时把它从内存索引里拿掉，相同内容再次写入时重新存一份（引用同一哈希的旧版本随之恢复可读），
   而不是被去重到坏块上；段清理原样搬运记录，不重算校验值。`rewind fsck` 逐块重算 BLAKE3。
-  代价（主会话在 /dev/shm 上的粗测，各 3 次，重新挂载以清空块缓存）：冷读 1 GiB 不可压缩数据 1.23 s → 1.40 s（约 +14%），
-  冷读 0.5 GiB 可压缩文本 0.93 s → 0.99 s（约 +5%）；写入与命中缓存的读取不受影响。正式数字以评测会话的结果为准。
+  代价（开发期在内存盘上的粗测，各 3 次，重新挂载以清空块缓存）：冷读 1 GiB 不可压缩数据 1.23 s → 1.40 s（约 +14%），
+  冷读 0.5 GiB 可压缩文本 0.93 s → 0.99 s（约 +5%）；写入与命中缓存的读取不受影响。正式数字以评测报告为准。
 - **回收与写入的并发**（M2.4 起，评测的崩溃测试发现的缺陷）：不变式是“已提交的版本只引用仓库里确实存在的块”。
   写入分两步——准备（只读锁：分块、去重、把新块写进仓库）与提交（写锁：一条日志）——两步之间不持锁。此前如果恰好在
   这段时间里做了一次垃圾回收，提交可能引用一个刚被回收的块：要么是去重时认定“已有”、当时只被将要裁掉的历史引用的块，
@@ -509,7 +505,7 @@ rewind dashboard                              # 打印仪表盘地址
 
 ## 7. 评测口径（文档 / PPT / 网页 / 视频引用同一份数据）
 
-所有数字来自 `bench/results/*.json`，由主会话在服务器（128 核 / 1 TB 内存 / NVMe，Ubuntu 22.04，Linux 6.8）上实测产生：
+所有数字来自 `bench/results/*.json`，在一台服务器（128 核 / 1 TB 内存 / NVMe，Ubuntu 22.04，Linux 6.8）上实测产生：
 
 - **功能正确性**：单元测试、性质测试（与参考模型逐操作比对）、差分测试（对同一随机操作序列比较 RewindFS 挂载点与 tmpfs 的结果）、真实负载（git / cargo build / tar / sqlite）。
 - **崩溃一致性**：故障注入（任意写入点断电）+ `kill -9` 后重新挂载校验。
@@ -520,63 +516,49 @@ rewind dashboard                              # 打印仪表盘地址
 
 ## 8. 并行协作约定
 
+作品由几条并行的线同时推进：内核（`main`，兼总协调）、测试与评测（`bench`）、展示网页（`web`）、说明文档（`doc`）、
+讲解 PPT（`ppt`）、宣传视频（`video`）。下面是各条线之间的约定。
+
 ### 8.1 共享产物：谁产出、放哪里、谁在用
 
 | 产物 | 位置 | 产出方 | 使用方 |
 |---|---|---|---|
-| 品牌资产（logo / 字标 / favicon） | `rewindfs/assets/brand/` | web | doc / ppt / video |
-| 原理图、架构图（SVG 源 + PNG，浅色与深色两套） | `rewindfs/assets/figures/` | doc | ppt / video / web |
-| 网页界面截图（1920×1080） | `<工作区>\_work\web\shots\` | web | doc / ppt / video |
-| 评测数据（**唯一数字来源**） | `rewindfs/bench/results/summary.json` 及同目录明细 | bench | web / doc / ppt / video |
-| 评测图表（浅色与深色两套） | `rewindfs/bench/figures/` | bench | doc / ppt / video |
-| 真实终端演示录制（asciicast v2，`*.cast`） | `rewindfs/bench/results/demos/` | bench | web / doc / ppt / video |
-| 背景调研（带来源的事实） | `<工作区>\_work\research\background.md` | main | 全部 |
-| Office 渲染工具（docx / pptx → PDF → PNG） | `<工作区>\_work\tools\office2pdf.py` | main | doc / ppt |
-| 内核发布版（二进制 + 源码快照） | 服务器 `/dev/shm/rewindfs-oscourse/stable/` | main | bench / video |
-| 浏览器内核 | `rewindfs/web/public/rewind_core.wasm` | main | web |
+| 品牌资产（logo / 字标 / favicon） | `assets/brand/` | web | doc / ppt / video |
+| 原理图、架构图（SVG 源 + PNG，浅色与深色两套） | `assets/figures/` | doc | ppt / video / web |
+| 评测数据（**唯一数字来源**） | `bench/results/summary.json` 及同目录明细 | bench | web / doc / ppt / video |
+| 评测图表（浅色与深色两套） | `bench/figures/` | bench | doc / ppt / video |
+| 真实终端演示录制（asciicast v2，`*.cast`） | `bench/results/demos/` | bench | web / doc / ppt / video |
+| 内核发布版（二进制 + 源码快照 + `VERSION`） | 评测机上的 `stable/` 目录 | main | bench / video |
+| 浏览器内核 | `web/public/rewind_core.wasm` | main | web |
 
-产出方把东西放到位后，在给主会话的汇报里写明；主会话负责转告使用方。
+网页界面截图、背景调研（带来源的事实）与文档渲染工具放在仓库之外的工作目录里，不随仓库发布。
 
-### 8.2 里程碑（由主会话用消息通知）
+### 8.2 里程碑
 
 | 代号 | 含义 | 之后谁可以做什么 |
 |---|---|---|
 | **M1** | `rewind-core` 可编译、单元测试通过、内核 API 稳定 | doc 写代码走读章节；bench 写基于内核库的微基准 |
 | **M2** | `stable/bin/rewind` 发布，可挂载，CLI 与 HTTP API 可用 | bench 跑全套评测并录制真实演示 |
 | **M3** | `web/public/rewind_core.wasm` 到位 | web 切换到真实内核 |
-| **M4** | `bench/results/summary.json` 出炉（由 bench 宣布） | web / doc / ppt / video 替换全部 `TODO(bench)` |
-| **M5** | 各交付物初版齐备 | 主会话验收，汇总到 `<工作区>\交付物\` |
+| **M4** | `bench/results/summary.json` 定稿（`status = complete`） | web / doc / ppt / video 把占位换成实测数字 |
+| **M5** | 各交付物齐备 | 验收、汇总 |
 
-里程碑到来之前，各会话先做不依赖它的部分（结构、版式、流水线、对照组、占位），不要停下来等。
+里程碑到来之前，各条线先做不依赖它的部分（结构、版式、流水线、对照组），不停下来等。M2 之后内核又发布过
+M2.1–M2.5 五个修订版，每一版改了什么、为什么改，见 `docs/CHANGELOG.md`。
 
-### 8.3 服务器使用规则
+### 8.3 评测机使用规则
 
-- 只有 `bench-host` 可用：`ssh -o BatchMode=yes bench-host '…'`。Ubuntu 22.04，Linux 6.8，128 核 / 1 TB 内存，
-  普通用户、**没有 sudo**。访问不了 github.com / crates.io，只能走清华 TUNA 与 rsproxy.cn 镜像
-  （`apt-get download <包>` 可用，再 `dpkg -x` 解到自己目录）。**这是多人共用的机器**，别人的任务在跑。
-- 磁盘几乎全满，统一用内存盘。总目录 `/dev/shm/rewindfs-oscourse/`（**占的是内存**，全体合计 ≤ 60 GB）：
+编译、挂载与评测都在一台多人共用的 Linux 服务器上进行（普通用户，没有 root；机器信息见 `bench/README.md` 第 4 节）。
 
-  ```
-  /dev/shm/rewindfs-oscourse/
-  ├── env.sh  rustup/  cargo/   共享 Rust 工具链（1.100），只读使用：source /dev/shm/rewindfs-oscourse/env.sh
-  ├── src/  target/             主会话专用
-  ├── stable/                   主会话发布：bin/rewind、src.tar.gz、VERSION（只读）
-  ├── eval/                     bench 会话专用
-  └── video/                    video 会话专用（如需）
-  ```
-
-  需要真实磁盘（NVMe）做对比时用 `/data3/$USER/rewindfs-eval/`（bench 专用，≤ 30 GB）。
-- 各会话构建时必须把 `CARGO_TARGET_DIR` 指到自己的子目录（`env.sh` 默认指向主会话的 `target/`）。
-- 需要一个真实的挂载来取终端输出、联调仪表盘或录屏时，用主会话提供的 `scripts/live-demo.sh`
-  （`up <名字> [端口]` / `sh <名字> '<命令>'` / `down <名字>`）：它只使用 `/dev/shm/rewindfs-oscourse/<名字>/live/`，
-  `down` 时整个删掉。端口各用各的：web 17878、ppt 17879、video 17880、doc 17881。
-- 本机与服务器的时钟相差约 35 秒：同步文件时不要保留时间戳（`scripts/sync.sh` 已改为按内容同步），
-  否则 cargo 可能误判源码没变而沿用旧的构建产物。
-- 机器没有开 `user_allow_other`：挂载不能用 `allow_other` / `allow_root` / `auto_unmount`。
-  挂载点必须自己 `fusermount3 -u <挂载点>` 卸载；进程被杀后残留的死挂载同样要卸载。
-- **用完即清**：结束前卸载自己的全部挂载点、杀掉自己起的进程、`rm -rf` 自己的子目录，并在汇报里写明已清理。
-  不要碰别人的目录、别人的进程，也不要改家目录下的任何配置。
-- 压测并发度 ≤ 32 线程；不要长时间占满 CPU / 内存。
+- 只使用自己的专属目录（内存盘上一个总目录，各条线各占一个子目录；需要真实磁盘做对比时另有一个专属目录），
+  不向共享的工具链目录写任何东西，不碰别人的目录与进程，也不改家目录下的任何配置。
+- 每条线构建时把 `CARGO_TARGET_DIR` 指到自己的子目录。
+- 评测一律针对**已发布的内核快照**构建与运行（`bench/pin.sh` 把它钉成只读副本），这样每个数字都对应一个确定的版本。
+- 本机与服务器的时钟可能不一致：同步文件时不保留时间戳（`scripts/sync.sh` 按内容同步），否则 cargo 可能误判源码没变而沿用旧的构建产物。
+- 没有 `user_allow_other` 时，挂载不能用 `allow_other` / `allow_root` / `auto_unmount`；挂载点必须自己
+  `fusermount3 -u <挂载点>` 卸载，进程被杀后残留的死挂载同样要卸载。
+- **用完即清**：结束前卸载自己的全部挂载点、结束自己起的进程、删除自己的目录（`bench/cleanup.sh`）。
+- 压测并发度 ≤ 32 线程；不长时间占满 CPU / 内存。
 
 ### 8.4 数字与事实
 
@@ -584,16 +566,13 @@ rewind dashboard                              # 打印仪表盘地址
   持续维护的**社区延续分支**（其 README 原话：“originally forked from the `fuse` crate with the intention of continuing development”）。
   原仓库并未声明弃用或指向 fuser，所以**不要写“官方继任”**，统一写“社区延续分支 / 继任分支”。
 - **相关工作要如实对比**：与我们最接近的有 Wayback（USENIX ATC'04，FUSE 上的写级版本化）、YoloFS（SOSP'26，内核模块）、
-  ContextFS / AgentVFS（FUSE + blake3 内容寻址 + 审计）、ShieldFS（ACSAC'16，检测后回滚）。定位与差别见 `background.md` 第 6 节的对比表，
-  不要宣称“首个 / 唯一”。
+  ContextFS / AgentVFS（FUSE + blake3 内容寻址 + 审计）、ShieldFS（ACSAC'16，检测后回滚）。不要宣称“首个 / 唯一”。
 
 - 性能、空间、检测效果等**一切数字**只来自 `bench/results/`（或自己实测且可复现并写明方法）。
-  暂缺的一律写 `TODO(bench)`，并在汇报里集中列出，等 M4 后替换。不得编造，不得“估计”。
-- 真实事件、论文结论、第三方数据只用 `_work/research/background.md` 里带来源的条目，并保留出处。
+  暂缺的一律留出醒目的占位，等评测定稿后替换。不得编造，不得“估计”。
+- 真实事件、论文结论、第三方数据只用带来源的条目，并保留出处。
 - 对作品的局限如实书写（例如 FUSE 的用户态切换开销、未实现的 POSIX 特性）。
 
-### 8.5 汇报
+### 8.5 变更
 
-- 到里程碑或遇到阻塞时给主会话发消息：做了什么、产物路径、怎么验证的、已知问题、需要谁配合。
-- 契约（本文件、BRAND.md）有疑问或想改：先按最合理的理解继续做，同时把建议发给主会话；
-  改动以主会话在本文件落笔为准。
+契约（本文件、`BRAND.md`）有疑问或想改：先按最合理的理解继续做，同时把建议提给主线；改动以本文件落笔为准。

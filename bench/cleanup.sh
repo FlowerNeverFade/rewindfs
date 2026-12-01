@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 清理评测会话在服务器上留下的一切：卸载自己的挂载点、结束自己起的进程、删除自己的目录。
+# 清理评测在服务器上留下的一切：卸载自己的挂载点、结束自己起的进程、删除自己的目录。
 #
 #   bench/cleanup.sh            卸载 + 结束进程 + 清空 work/（保留源码、构建产物、语料、结果）
-#   bench/cleanup.sh --all      在此基础上删除评测会话的两个专属目录（最终交付之后执行）
+#   bench/cleanup.sh --all      在此基础上删除评测的两个专属目录（最终交付之后执行）
 #
-# 只动评测会话自己的东西：/dev/shm/rewindfs-oscourse/eval 与磁盘组的工作目录（$NVME，默认 /data3/$USER/rewindfs-eval）。
+# 只动评测自己的东西：/dev/shm/rewindfs-oscourse/eval 与磁盘组的工作目录（$NVME，默认 /data3/$USER/rewindfs-eval）。
 set -u
 RWS=/dev/shm/rewindfs-oscourse
 EVAL=$RWS/eval

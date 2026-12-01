@@ -72,7 +72,8 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 - **写吞吐把 fsync 和 close 算进去**。带页缓存的文件系统上，不 fsync 的 `write()` 只是一次内存拷贝；
   而 RewindFS 在 close / fsync 时才真正提交。结果里把 写循环 / fsync / close 三段时间分别给出。
 - **数据不重复、可压缩性可控**：负载生成器写入的内容来自伪随机流，任意两块互不相同（不让去重帮忙）；
-  `random` 不可压缩（LZ4 白忙一场，是 RewindFS 的最坏情况），`text` 约可压到一半。两种都测。
+  `random` 不可压缩，`text` 约可压到一半，两种都测。结果与直觉相反：可压缩的数据写得更慢——瓶颈是 LZ4 压缩，
+  而不可压缩的数据在写入前先看熵、直接跳过压缩（见 REPORT 第 3 节的微基准）。
 - **数据在计时之前准备好**，并且由**负责写它的那个线程自己生成**（见下面“两个被排除的测量假象”）。
 - **缓存状态**（没有 root，不能 `echo 3 > /proc/sys/vm/drop_caches`）：
 
@@ -153,15 +154,16 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 ## 5. 如何复现
 
 本机（Windows + Git Bash，没有 Rust 工具链）只负责编辑、同步、取回与出图；编译与运行都在服务器上。
+下面的 `$REWIND_HOST` 是那台服务器的 ssh 主机名（`export REWIND_HOST=<主机名>`；`sync.sh`、`fetch.sh` 也读这个变量）。
 
 ```bash
 # 0) 一次性：准备服务器上的目录与语料
 bash bench/sync.sh --stable          # 用已发布的内核快照重建服务器上的源码树，并叠加评测工具
-ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && bash bench/build.sh --core && bash bench/corpus.sh all'
+ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && bash bench/build.sh --core && bash bench/corpus.sh all'
 
 # 1) 在服务器上跑评测：先自检评测工具本身，再按固定的顺序把全部评测跑一遍（约两个半小时，后台运行）
-ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && python3 bench/harness/selfcheck.py'
-ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && (nohup setsid bash bench/run-all.sh all > /dev/null 2>&1 < /dev/null &)'
+ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && python3 bench/harness/selfcheck.py'
+ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && (nohup setsid bash bench/run-all.sh all > /dev/null 2>&1 < /dev/null &)'
 #    进度：$EVAL/logs/run-all.log；每一步的输出：$EVAL/logs/run-all-<步骤>.log；结果：$EVAL/results/raw/<suite>.jsonl
 
 # 1') run-all.sh 里的每一步都可以单独运行（每类一条命令）
@@ -185,10 +187,10 @@ python bench/analysis/plots.py
 python bench/analysis/report.py
 
 # 3) 结束后清理服务器（卸载挂载点、结束进程、删除目录）
-ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
+ssh $REWIND_HOST 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 ```
 
-服务器上只使用评测会话自己的两个目录：内存盘 `/dev/shm/rewindfs-oscourse/eval/` 与 NVMe 上的
+服务器上只使用评测自己的两个目录：内存盘 `/dev/shm/rewindfs-oscourse/eval/` 与 NVMe 上的
 `/data3/$USER/rewindfs-eval/`；`CARGO_HOME` 与 `CARGO_TARGET_DIR` 都指到前者里面，不向共享的
 工具链目录写任何东西。所有测试负载只在这两个目录下自己生成的测试文件上读写。
 

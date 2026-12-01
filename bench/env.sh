@@ -1,4 +1,4 @@
-# 服务器端环境（source 之）。评测会话专用目录：/dev/shm/rewindfs-oscourse/eval
+# 服务器端环境（source 之）。评测专用目录：/dev/shm/rewindfs-oscourse/eval
 # 共享工具链（rustup/）只读使用；CARGO_HOME 与 CARGO_TARGET_DIR 都指到自己的目录，
 # 不向共享的 cargo/ 与 target/ 写任何东西。
 export RWS=/dev/shm/rewindfs-oscourse

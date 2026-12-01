@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # 在服务器上起一个带仪表盘的 RewindFS 演示挂载，供“实时模式”联调、录屏使用。
 #
-# 用法（在本机 Git Bash 里执行）：
+# 用法（在本机 Git Bash 里执行；先 export REWIND_HOST=<服务器的 ssh 主机名>）：
 #   scripts/live-demo.sh up   <名字> [端口=17878] [仪表盘页面=web/dist/index.html]
 #   scripts/live-demo.sh sh   <名字> '<在挂载点里执行的命令>'
 #   scripts/live-demo.sh down <名字>
 #
-# <名字> 用自己会话的简称（web / video / ppt …）。服务器上只会用到
+# <名字> 用自己这条线的简称（web / video / ppt …）。服务器上只会用到
 # /dev/shm/rewindfs-oscourse/<名字>/live/ 这一个目录，down 时整个删掉。
 #
 # up 成功后会打印两行：
-#   隧道：ssh -N -L <端口>:127.0.0.1:<端口> bench-host        （在本机另开一个后台进程运行）
+#   隧道：ssh -N -L <端口>:127.0.0.1:<端口> $REWIND_HOST   （在本机另开一个后台进程运行）
 #   地址：http://127.0.0.1:<端口>/?token=…                    （隧道建立后在本机浏览器打开）
 set -euo pipefail
-HOST="${REWIND_HOST:-bench-host}"
+HOST="${REWIND_HOST:?先设置 REWIND_HOST：评测服务器的 ssh 主机名}"
 BASE=/dev/shm/rewindfs-oscourse
 cmd="${1:-}"; name="${2:-}"
 [ -n "$cmd" ] && [ -n "$name" ] || { sed -n '2,15p' "$0"; exit 2; }

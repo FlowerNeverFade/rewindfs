@@ -4,7 +4,7 @@
 #   bench/fetch.sh             取回 raw/、demos/、logs 摘要
 # 取回之后在本机运行：python bench/analysis/summarize.py && python bench/analysis/plots.py
 set -euo pipefail
-HOST="${REWIND_HOST:-bench-host}"
+HOST="${REWIND_HOST:?先设置 REWIND_HOST：评测服务器的 ssh 主机名}"
 EVAL="${EVAL:-/dev/shm/rewindfs-oscourse/eval}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$ROOT/results"

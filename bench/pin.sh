@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 把主会话发布的内核（服务器 stable/）“钉”成一份不会再变的副本，评测只用这份副本。（在服务器上运行）
+# 把已发布的内核（服务器 stable/）“钉”成一份不会再变的副本，评测只用这份副本。（在服务器上运行）
 #
 #   bench/pin.sh           钉住当前的 stable/，并用它的源码快照重建 $EVAL/src（保留评测工具自己的目录）
 #   bench/pin.sh --show    只显示当前钉住的版本
 #
-# 为什么要钉：stable/ 会被主会话原地更新（M2 → M2.1 → M2.2 …）。评测跑一轮要几个小时，如果直接用
+# 为什么要钉：stable/ 会被原地更新（M2 → M2.1 → M2.2 …）。评测跑一轮要几个小时，如果直接用
 # stable/bin/rewind，同一份结果里前后两半可能是两个不同的内核，而且事后无从查证。钉住之后——
 #   * $EVAL/kernel/<git 短哈希>/{rewind,src.tar.gz,VERSION,SHA256} 是只读的副本；
 #   * $EVAL/kernel/current 指向正在使用的那一份，env.sh 里的 $REWIND 就是 current/rewind；

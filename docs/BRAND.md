@@ -29,7 +29,7 @@
 ## 2. Logo
 
 - 图形：一个**逆时针的圆弧箭头**（时间回溯）包住两个向左的**实心三角 ◀◀**（倒带键）；三角可由“叠起来的版本层”切出。几何、单色可用，16px 下仍可辨认。
-- 文件：`rewindfs/assets/brand/logo.svg`（彩色）、`logo-mono.svg`（单色）、`logo-mark.svg`（仅图形）、`wordmark.svg`（图形 + “RewindFS”字标）。由“展示网页”会话绘制并落盘，其它会话直接复用，不要各画各的。
+- 文件：`assets/brand/logo.svg`（彩色）、`logo-mono.svg`（单色）、`logo-mark.svg`（仅图形）、`wordmark.svg`（图形 + “RewindFS”字标）。由展示网页这条线绘制，其它各条线直接复用，不要各画各的。
 - 字标：`Rewind` 用正文字重，`FS` 用主色加粗。
 
 ## 3. 颜色
