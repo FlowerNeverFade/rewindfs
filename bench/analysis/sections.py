@@ -213,12 +213,28 @@ def realworld(raw):
             ratios[w] = {"native_secs": n, "passthru_secs": p, "rewind_secs": r, "rewind_over_native": r4(r / n), "passthru_over_native": p and r4(p / n),
                          "rewind_over_passthru": p and r4(r / p)}
     cc = [r for r in rows if r.get("test") == "realworld-crosscheck"]
+    # 守护进程的常驻内存：同一个守护进程按顺序跑完全部负载，历史一直留着，所以 RewindFS 的数一路增长
+    mem = {}
+    for kind in ("passthru", "rewind"):
+        rs = sorted([r for r in rw if r.get("kind") == kind and (r.get("daemon_mem") or {}).get("rss_kb")], key=lambda r: r.get("ts") or 0)
+        if rs:
+            v = [r["daemon_mem"]["rss_kb"] / 1024 for r in rs]
+            mem[kind] = {"runs": len(v), "first_mb": r4(v[0]), "last_mb": r4(v[-1]), "min_mb": r4(min(v)), "max_mb": r4(max(v))}
+    rs = [r["rewind_delta"] for r in rw if r.get("kind") == "rewind" and r.get("rewind_delta")]
+    if rs and "rewind" in mem:
+        mem["rewind"]["history"] = {"operations": sum(d.get("head_seq") or 0 for d in rs), "versions": sum(d.get("versions_total") or 0 for d in rs),
+                                    "logical_bytes": sum(d.get("logical_history_bytes") or 0 for d in rs), "journal_bytes": sum(d.get("journal_bytes") or 0 for d in rs)}
+    if mem:
+        mem["_doc"] = ("这一轮里守护进程的常驻内存（每次负载结束时读 /proc/<pid>/status 的 VmRSS，单位 MiB）。每类对象只有一个守护进程，按顺序跑完全部负载、各 n 次，"
+                       "RewindFS 的历史一直留着，所以它的数随着运行一路增长：first / last 是按执行顺序的第一次与最后一次。"
+                       "history 是各次负载本身累计产生的操作数、版本数、逻辑字节数与日志字节数（每次负载前后清理目录的删除不算在内）。"
+                       "其中包含块缓存（默认上限 512 MiB）。")
     return {
         "_version": version_of(rows),
         "_doc": "真实工具在三类对象上各跑 n 次（墙上时间，取中位数），同时是兼容性测试：untar = 解包 Linux 6.6.1 源码树（约 8 万个文件）并与参考解包逐项比较、再打包读遍、find、rm -rf；"
                 "git = 建库、两次提交、来回 checkout、repack、fsck；cargo = 编译一个 48 个模块的 Rust 工程并运行；sqlite = 两种日志模式下的批量插入 / 更新 / 删除与完整性检查；cp = cp -a、grep、rm -rf。"
                 "checks 里的每一项都必须为 true；crosscheck = git 提交哈希、程序输出、sqlite 查询结果在三类对象上是否完全相同。",
-        "workloads": wl, "ratios": ratios,
+        "workloads": wl, "ratios": ratios, **({"daemon_memory": mem} if mem else {}),
         "all_checks_pass": all(all(t["checks"].values()) and t["errors"] == 0 for ts in wl.values() for t in ts.values()),
         "crosscheck_consistent": cc[-1].get("consistent") if cc else None,
     }
@@ -351,7 +367,7 @@ def resources(raw, tt):
         lo, hi = rows[0], rows[-1]
         per_file = r4((hi["daemon_rss_mb_after_build"] - lo["daemon_rss_mb_after_build"]) * 1024 * 1024 / (hi["files"] - lo["files"]))
     return {"_doc": "元数据全部常驻内存：rss_bytes_per_file 是按最小与最大两个规模之差估算的“每多一个文件（含它的版本、目录项、块缓存里的内容）多占多少内存”。"
-                    "块缓存默认上限 256 MiB，所以这是上界而非纯元数据开销。",
+                    "块缓存默认上限 512 MiB（--cache-mb），所以这是上界而非纯元数据开销。",
             "by_files": rows, "rss_bytes_per_file": per_file}
 
 

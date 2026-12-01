@@ -120,6 +120,40 @@ def own_cost_text(ratios):
     return f"从持平（{best} 一项是 {rp[best]:.2f}×，以计算为主）到慢 {hi:.0f}%（{worst}）"
 
 
+def mem_facts(s):
+    """常驻内存的两组实测：时间旅行测试的最大规模，与真实工具负载那一轮。"""
+    tt = ((s.get("timetravel") or {}).get("sizes")) or {}
+    a = (tt[max(tt, key=int)].get("after_rounds") if tt else None) or {}
+    dm = ((s.get("realworld") or {}).get("daemon_memory")) or {}
+    return (max(tt, key=int) if tt else None), a, dm.get("rewind") or {}, dm.get("passthru") or {}
+
+
+def mem_per_version(s):
+    """第 5 节里的一条：按版本数摊算的内存，两组数据的量级。"""
+    big, a, rw, pt = mem_facts(s)
+    h = rw.get("history") or {}
+    if not (a.get("daemon_rss_mb") and a.get("versions") and rw.get("last_mb") and h.get("versions")):
+        return ""
+    k1 = a["daemon_rss_mb"] * 1024 / a["versions"]
+    k2 = rw["last_mb"] * 1024 / h["versions"]
+    return (f"- **按版本数摊算**：上表最大的一档是 {a['daemon_rss_mb']:,.0f} MiB ÷ {a['versions'] / 1e4:,.0f} 万个版本，约 {k1:.1f} KiB 一个；"
+            f"真实工具负载那一轮（第 3 节）结束时是 {rw['last_mb']:,.0f} MiB ÷ {h['versions'] / 1e4:,.0f} 万个版本，约 {k2:.1f} KiB 一个（其中含至多 512 MiB 的块缓存）。"
+            "两组负载完全不同，量级一致：每留一个版本，守护进程多占一千字节上下的内存。\n")
+
+
+def mem_limit_text(s):
+    """“局限”一章里关于内存的那一条：两组实测数字。"""
+    big, a, rw, pt = mem_facts(s)
+    h = rw.get("history") or {}
+    parts = []
+    if big and a.get("daemon_rss_mb") and a.get("versions"):
+        parts.append(f"{int(big) / 1e4:,.0f} 万个文件、{a['versions'] / 1e4:,.0f} 万个版本时守护进程占用 {a['daemon_rss_mb']:,.0f} MiB")
+    if rw.get("last_mb") and h.get("versions"):
+        parts.append(f"真实工具负载那一轮（同一个守护进程连续跑完五类负载，历史全部留着，{h['versions'] / 1e4:,.0f} 万个版本）结束时是 {rw['last_mb']:,.0f} MiB"
+                     + (f"，而透传对照组只有 {pt['min_mb']:.0f}–{pt['max_mb']:.0f} MiB" if pt.get("max_mb") else ""))
+    return ("；".join(parts) + "。" if parts else "") + "要让它不再增长，目前只能用 `rewind gc` 裁掉旧历史。"
+
+
 def slow_text(s):
     """“局限”一章里关于性能的那一条：真实负载的范围与最差的一项，都取自数据。"""
     rw = (s.get("realworld") or {}).get("ratios") or {}
@@ -436,7 +470,7 @@ def build(s, results_dir):
             f"上一个版本（M2.4）的性能数据里有两处不合常理：{odd_read}；把 FUSE 事件循环的线程数从 8 降到 2，{faster}。"
             "逐段计时之后发现，慢的不是哪一段代码，而是**整个守护进程都跑在很低的频率上**：",
             f"- 这台服务器的调频策略是 `{gov}`：调度器按线程最近的利用率给它所在的核心选频率（{cf.get('min_mhz', '?')}–{cf.get('max_mhz', '?')} MHz）。\n"
-            "- 内核把 FUSE 请求派给在 `/dev/fuse` 上等待的线程时先来先服务，也就是**轮流**。单路负载的请求一个接一个地到，8 个线程各干八分之一的活，"
+            "- 内核把 FUSE 请求派给在 `/dev/fuse` 上等待的线程时先来先服务，也就是**轮流**（`fs/fuse/dev.c`：读线程以独占方式排在等待队列的队尾，新请求唤醒队首的那一个）。单路负载的请求一个接一个地到，8 个线程各干八分之一的活，"
             "每个线程都是“忙一下、歇很久”——在调度器眼里利用率很低，于是它们所在的核心一直停在最低频附近。\n"
             "- RewindFS 每个请求都要解压、校验、哈希或分块，是计算密集的，频率低多少就慢多少；透传对照组每个请求只做一次内存拷贝，受的影响小得多。",
             "M2.5 的修复只有二十来行：守护进程启动时对自己设置 `uclamp.min`（`sched_setattr`，普通用户可用），此后创建的线程全部继承——"
@@ -466,12 +500,18 @@ def build(s, results_dir):
             paras.append(f"- **透传对照组**同样开关这个提示：单路顺序读 {n(ph['off'])} → {n(ph['on'])} MiB/s（{x(ph['ratio'], 2)}）。它的收益比 RewindFS 小，"
                          "所以 M2.4 的数据里“RewindFS 自己的代价”一列有一部分其实是被调频放大的；本报告的全部数字都是在两边都加了提示之后量的。")
         if bb.get("workers") and bb["workers"] != 8 and bb.get("seqread_1") and h["on"] and bb["seqread_1"] / h["on"] >= 1.1:
-            paras.append(f"- **没有解决的部分**：加了提示之后，单路顺序读仍然是 {bb['workers']} 个线程（{n(bb['seqread_1'])} MiB/s）比 8 个线程（{n(h['on'])} MiB/s）快——"
-                         "请求轮流落到 8 个核上，每次都要唤醒一个睡着的核心、面对冷的缓存，这不是频率提示管得了的。并发负载的方向正相反"
+            c_best, c_def = ((th.get("rewind") or {}).get(bb.get("config") or "") or {}).get("seqread_1") or {}, ((th.get("rewind") or {}).get("b8") or {}).get("seqread_1") or {}
+            measured = ""
+            if all(c.get("freq_mhz") and c.get("handler_read_mean_us") for c in (c_best, c_def)):
+                measured = (f"两种配置的核心频率只差 {abs(c_best['freq_mhz'] - c_def['freq_mhz']) / max(c_best['freq_mhz'], c_def['freq_mhz']) * 100:.0f}%"
+                            f"（{n(c_best['freq_mhz'])} 对 {n(c_def['freq_mhz'])} MHz），每个读请求的处理耗时却差了 {(c_def['handler_read_mean_us'] / c_best['handler_read_mean_us'] - 1) * 100:.0f}%"
+                            f"（{n(c_best['handler_read_mean_us'])} 对 {n(c_def['handler_read_mean_us'])} µs）：剩下的这段差距不是频率造成的。")
+            paras.append(f"- **没有解决的部分**：加了提示之后，单路顺序读仍然是 {bb['workers']} 个线程（{n(bb['seqread_1'])} MiB/s）比 8 个线程（{n(h['on'])} MiB/s）快。" + measured
+                         + "我们的推测是：请求轮流落到 8 个核上，每一次都要唤醒一个空闲的核心、面对冷的缓存；这一点没有再往下量（实验量的是频率与处理函数的耗时，没有量唤醒延迟或缓存失效）。并发负载的方向正相反"
                          + (f"（8 路随机读：{bb['workers']} 个线程 {n(bb.get('randread_par'))} 次/秒，8 个线程 {n(hint['randread_par']['on'])} 次/秒）" if hint.get("randread_par") and bb.get("randread_par") else "")
                          + f"，所以默认值仍然是 8；以单路读写为主的场合可以用 `rewind mount --threads {bb['workers']}`。"
-                         "根治的办法是让空闲的线程不参与轮转（后进先出地唤醒），这需要自己实现事件循环——fuser 的线程池是固定的——列为后续工作。")
-        paras.append("- 这个提示只在按负载调频的机器上起作用；固定高频（`performance` 策略）的机器上它没有效果，也没有坏处。内核不支持（早于 5.3，或没有 `CONFIG_UCLAMP_TASK`）时自动跳过，"
+                         "如果推测成立，对症的办法是让空闲的线程不参与轮转（后进先出地唤醒），这需要自己实现事件循环——fuser 的线程池是固定的——列为后续工作。")
+        paras.append("- 这个提示只在按负载调频的机器上起作用；固定高频（`performance` 策略）的机器上它没有效果，也没有坏处。内核不支持（早于 5.3，或没有 `CONFIG_UCLAMP_TASK`；见内核文档 `scheduler/sched-util-clamp`）时自动跳过，"
                      "`--no-boost` 可以关掉。我们没有权限修改这台机器的调频策略，所以“关闭调频之后提示不再有收益”这一点没有直接验证。")
         r.p("\n".join(paras))
     if rw.get("ratios"):
@@ -490,6 +530,15 @@ def build(s, results_dir):
             f"每个负载同时是兼容性测试：解包结果与参考解包逐项一致（含 mtime）、git fsck 通过、编出来的程序能运行、sqlite 完整性检查通过——全部检查项通过：**{'是' if rw.get('all_checks_pass') else '否'}**；"
             f"git 提交哈希、程序输出、sqlite 查询结果在三类对象上完全相同：**{'是' if rw.get('crosscheck_consistent') else '否'}**。"
             "编译这类以计算为主的负载几乎不受影响；大量小文件的创建与删除、以及每次提交都 fsync 的数据库事务最吃亏。")
+        dm = rw.get("daemon_memory") or {}
+        dr, dp = dm.get("rewind") or {}, dm.get("passthru") or {}
+        hist = dr.get("history") or {}
+        if dr.get("last_mb") and hist.get("versions"):
+            r.p(f"**这一轮里守护进程用了多少内存**：三类对象各只有一个守护进程，按顺序跑完五类负载、每类 {dr['runs'] // 5} 遍，RewindFS 的历史一直留着——"
+                f"仅负载本身就累计了 {n(hist['operations'])} 次操作、{n(hist['versions'])} 个版本、{hist['logical_bytes'] / GIB:.1f} GiB 的逻辑历史。"
+                f"它的常驻内存从第一次负载结束时的 {n(dr['first_mb'])} MiB 涨到最后的 {n(dr['last_mb'])} MiB（其中块缓存至多 512 MiB）"
+                + (f"；透传对照组始终是 {dp['min_mb']:.0f}–{dp['max_mb']:.0f} MiB" if dp.get("max_mb") else "")
+                + "。这是“元数据全部常驻内存”的直接后果，见第 5 节与第 8 节。")
 
     # ── 4 空间 ──
     if sp:
@@ -545,7 +594,8 @@ def build(s, results_dir):
             "- **元数据全部常驻内存**，这是设计上最大的局限：内存占用随“文件数 × 版本数”增长"
             + (f"（按最小与最大规模之差估算，每多一个 4 KiB 的文件约 {res['rss_bytes_per_file'] / 1024:.1f} KiB，其中包含块缓存里的内容）" if res.get("rss_bytes_per_file") else "")
             + "。把冷的版本链换出到磁盘是最重要的后续工作。\n"
-            "- 挂载耗时取决于检查点的大小（正常卸载时写检查点）；崩溃后的挂载多一步重放日志。遍历历史视图与遍历当前目录树一样快：两者走的是同一棵内存里的树，只是查询条件多了一个时刻。")
+            + mem_per_version(s)
+            + "- 挂载耗时取决于检查点的大小（正常卸载时写检查点）；崩溃后的挂载多一步重放日志。遍历历史视图与遍历当前目录树一样快：两者走的是同一棵内存里的树，只是查询条件多了一个时刻。")
 
     # ── 6 Guardian ──
     if g:
@@ -656,7 +706,7 @@ def build(s, results_dir):
     # ── 8 局限 ──
     r.p("## 8. 不利的结果与局限（集中列出）",
         "- **慢**：见第 3 节。" + slow_text(s) + "\n"
-        "- **内存**：元数据全部常驻内存，随文件数与版本数增长（第 5 节）。十万个文件、一百多万个版本时守护进程占用几百 MiB。\n"
+        "- **内存**：元数据全部常驻内存，随文件数与版本数增长（第 5 节）。" + mem_limit_text(s) + "\n"
         "- **Guardian 是统计方法**：改得比检测窗口慢、带合法文件头的高熵内容、编码成低熵文本的内容都不会触发；纯随机的内容也有约 0.15% 的概率恰好以一个只有两个字节特征的压缩格式文件头开头，"
         "那一次改写不计分；原地重新生成一批无格式的高熵文件会被误报（第 6 节）。\n"
         "- **默认的线程数对单路负载不是最优的**：调度提示只是缓解了核心停在低频的问题，没有根治；单路读写在 2 个线程时仍然更快，而并发负载需要更多线程（第 3 节）。提示本身依赖 Linux 5.3 以上的内核。\n"
