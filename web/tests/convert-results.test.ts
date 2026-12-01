@@ -148,7 +148,7 @@ function fixture(status: 'complete' | 'partial') {
       },
     },
     resources: {
-      _doc: '元数据全部常驻内存。块缓存默认上限 256 MiB，所以这是上界。',
+      _doc: '元数据全部常驻内存。块缓存默认上限 512 MiB（--cache-mb），所以这是上界。' as string,
       by_files: [
         { files: 1000, daemon_rss_mb_after_build: 8, journal_bytes_after_build: 2000, daemon_rss_mb_after_rounds: 16, versions_after_rounds: 12000 },
         { files: 10000, daemon_rss_mb_after_build: 24, journal_bytes_after_build: 20000, daemon_rss_mb_after_rounds: 100, versions_after_rounds: 120000 },
@@ -244,6 +244,11 @@ function fixture(status: 'complete' | 'partial') {
         untar: { native_secs: 10, passthru_secs: 60, rewind_secs: 80 },
         'brand-new': { native_secs: 1, passthru_secs: 1, rewind_secs: 1 },
       },
+      daemon_memory: {
+        _doc: '这一轮里守护进程的常驻内存（每次负载结束时读一次）。每类对象只有一个守护进程，按顺序跑完全部负载，RewindFS 的历史一直留着：first / last 是按执行顺序的第一次与最后一次。history 是各次负载本身累计产生的操作数与版本数。其中包含块缓存（默认上限 512 MiB）。' as string,
+        passthru: { runs: 6, first_mb: 12.4, last_mb: 20.6, min_mb: 12.4, max_mb: 20.6 } as Record<string, number> | undefined,
+        rewind: { runs: 6, first_mb: 300.2, last_mb: 900.7, min_mb: 300.2, max_mb: 900.7, history: { operations: 5000, versions: 7000, logical_bytes: 1e9, journal_bytes: 1e6 } },
+      } as Record<string, unknown> | undefined,
     },
     // 与上面的数据一致的 headline：转换完会逐项核对
     headline: {
@@ -465,6 +470,28 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
       walk_live_warm_secs: 0.5,
       walk_history_warm_secs: 0.6,
     });
+  });
+
+  it('资源开销：说明里的块缓存上限取自 summary 的说明文字，不写死在脚本里', () => {
+    expect(results.resources.note).toContain('（块缓存默认上限 512 MiB）');
+    // summary 的说明改了，页面的说明跟着改
+    const other = fixture('complete');
+    other.resources._doc = '元数据全部常驻内存。块缓存默认上限 384 MiB（--cache-mb），所以这是上界。';
+    (other.realworld.daemon_memory as { _doc: string })._doc = (other.realworld.daemon_memory as { _doc: string })._doc.replace('512 MiB', '384 MiB');
+    const moved = convert(other);
+    expect(moved.problems).toEqual([]);
+    expect(moved.results.resources.note).toContain('（块缓存默认上限 384 MiB）');
+    expect(moved.results.workloads.daemon_memory.cache_limit_mb).toBe(384);
+    // 说明里没有这句话：算问题，不猜一个数
+    const gone = fixture('complete');
+    gone.resources._doc = '元数据全部常驻内存。';
+    const out = convert(gone);
+    expect(out.problems.some((p: string) => p.includes('resources') && p.includes('块缓存默认上限'))).toBe(true);
+    expect(out.results.resources.note).not.toContain('块缓存默认上限');
+    // 两节的说明写得不一样：算问题
+    const split = fixture('complete');
+    split.resources._doc = '块缓存默认上限 256 MiB。';
+    expect(convert(split).problems.some((p: string) => p.includes('写得不一样') && p.includes('256') && p.includes('512'))).toBe(true);
   });
 
   it('分块方式：每份语料带全部方式；比率由页面从字节数算', () => {
@@ -694,6 +721,36 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
     const out = convert(bad);
     expect(out.results.workloads.note).not.toContain('完全一致');
     expect(out.problems.some((p: string) => p.includes('真实负载'))).toBe(true);
+  });
+
+  it('真实负载：这一轮里守护进程的常驻内存照样取（不利的数字不藏）', () => {
+    expect(r.workloads!.daemon_memory).toEqual({
+      runs: 6,
+      rewindfs: { first_mb: 300.2, last_mb: 900.7 },
+      passthrough: { min_mb: 12.4, max_mb: 20.6 },
+      operations: 5000,
+      versions: 7000,
+      cache_limit_mb: 512,
+    });
+    expect(report.some((l: string) => l.includes('守护进程的常驻内存') && l.includes('300.2') && l.includes('900.7'))).toBe(true);
+    // 没有透传对照组的数：只是不写那半句
+    const noPt = fixture('complete');
+    (noPt.realworld.daemon_memory as Record<string, unknown>).passthru = undefined;
+    const a = convert(noPt);
+    expect(a.problems).toEqual([]);
+    expect(normalizeResults(a.results).workloads!.daemon_memory!.passthrough).toBeNull();
+    // 汇总里没有这一项（旧的汇总）：这一组照常输出，只是没有这一段；报告里提一句
+    const old = fixture('complete');
+    old.realworld.daemon_memory = undefined;
+    const b = convert(old);
+    expect(b.problems).toEqual([]);
+    expect(b.results.workloads.daemon_memory).toBeUndefined();
+    expect(normalizeResults(b.results).workloads!.daemon_memory).toBeNull();
+    expect(b.report.some((l: string) => l.includes('daemon_memory') && l.includes('没有数据'))).toBe(true);
+    // 测法变了（说明里找不到页面那段话依据的写法）：算问题
+    const changed = fixture('complete');
+    (changed.realworld.daemon_memory as { _doc: string })._doc = '守护进程的峰值内存。其中包含块缓存（默认上限 512 MiB）。';
+    expect(convert(changed).problems.some((p: string) => p.includes('realworld.daemon_memory') && p.includes('历史一直留着'))).toBe(true);
   });
 
   it('summary 里没有的组不输出，也不算“在等”：页面显示“没有测”', () => {

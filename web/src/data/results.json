@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "placeholder": false,
-  "generated_at": "2026-12-02T05:25:17+0800",
+  "generated_at": "2026-12-02T07:13:58+0800",
   "source": "bench/results/summary.json",
   "summary_status": "complete",
   "pending": [],
@@ -570,7 +570,7 @@
     ]
   },
   "resources": {
-    "note": "与“时间旅行”是同一批挂载点。“几轮之后”指三轮“删光—恢复—改写—撤销”之后。每个文件的内存是按最小与最大两个规模之差估算的，包含块缓存里的内容（块缓存默认上限 256 MiB），所以是上界而不是纯元数据开销。",
+    "note": "与“时间旅行”是同一批挂载点。“几轮之后”指三轮“删光—恢复—改写—撤销”之后。每个文件的内存是按最小与最大两个规模之差估算的，包含块缓存里的内容（块缓存默认上限 512 MiB），所以是上界而不是纯元数据开销。",
     "rows": [
       {
         "files": 1000,
@@ -2198,7 +2198,21 @@
           "rewindfs": 5.296
         }
       }
-    ]
+    ],
+    "daemon_memory": {
+      "runs": 15,
+      "rewindfs": {
+        "first_mb": 794.3,
+        "last_mb": 2171
+      },
+      "passthrough": {
+        "min_mb": 13.15,
+        "max_mb": 21.28
+      },
+      "operations": 1458628,
+      "versions": 2164053,
+      "cache_limit_mb": 512
+    }
   },
   "threads": {
     "note": "RewindFS，内存组，“重新挂载后首次访问”的口径；点是中位数。调度提示 = 守护进程对自己的线程设置 uclamp.min。频率是测量期间每 5 ms 采样一次，取守护进程里处于运行态的线程所在核心的平均值。",

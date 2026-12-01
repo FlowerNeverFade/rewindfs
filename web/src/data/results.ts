@@ -400,9 +400,28 @@ export interface ThreadsGroup extends GroupMeta {
   /** 默认线程数下，提示关 → 开：核心频率（MHz）与单路顺序读的吞吐 */
   hint: { freq_mhz: { off: number | null; on: number | null }; seqread: { off: number | null; on: number | null; unit: string } } | null;
 }
+/**
+ * 真实负载那一轮里守护进程的常驻内存。每类对象只有一个守护进程，按顺序跑完全部负载，每次负载结束时读一次。
+ * RewindFS 的历史一直留着，所以它的数一路增长——这是一个不利的数字，页面照样写出来。
+ */
+export interface DaemonMemory {
+  /** 每类对象一共跑了多少次负载（负载的种类 × 每种的遍数） */
+  runs: number | null;
+  /** RewindFS：按执行顺序，第一次与最后一次负载结束时的常驻内存（MiB） */
+  rewindfs: { first_mb: number; last_mb: number };
+  /** 透传对照组：全程的最小与最大（MiB） */
+  passthrough: { min_mb: number; max_mb: number } | null;
+  /** 这些负载本身累计留下的历史（每次负载前后清理目录的删除不算在内） */
+  operations: number | null;
+  versions: number | null;
+  /** 上面的数里包含块缓存；它的默认上限（MiB） */
+  cache_limit_mb: number | null;
+}
 /** 真实负载耗时：数值越低越好（unit 通常为 "s"）。 */
 export interface WorkloadGroup extends GroupMeta {
   rows: ComparisonRow[];
+  /** 这一轮里守护进程的常驻内存；评测汇总里没有这一项时为 null */
+  daemon_memory: DaemonMemory | null;
 }
 
 /** 测试环境：每一项都是给人看的一小段文字，缺了就不显示。 */
@@ -496,6 +515,24 @@ function comparisonRows(v: unknown): ComparisonRow[] {
 }
 
 /** 把任意 JSON 规整成 Results：字段缺了、类型不对都不会让页面崩，只会让对应的图显示“没有测”。 */
+function daemonMemory(v: unknown): DaemonMemory | null {
+  if (!isObj(v) || !isObj(v.rewindfs)) return null;
+  const first = num(v.rewindfs.first_mb);
+  const last = num(v.rewindfs.last_mb);
+  if (first == null || last == null) return null;
+  const p = isObj(v.passthrough) ? v.passthrough : null;
+  const pMin = p ? num(p.min_mb) : null;
+  const pMax = p ? num(p.max_mb) : null;
+  return {
+    runs: num(v.runs),
+    rewindfs: { first_mb: first, last_mb: last },
+    passthrough: pMin != null && pMax != null ? { min_mb: pMin, max_mb: pMax } : null,
+    operations: num(v.operations),
+    versions: num(v.versions),
+    cache_limit_mb: num(v.cache_limit_mb),
+  };
+}
+
 export function normalizeResults(input: unknown): Results {
   const o = isObj(input) ? input : {};
   const systems = list(o.systems).flatMap((s) => {
@@ -746,7 +783,7 @@ export function normalizeResults(input: unknown): Results {
     }),
     workloads: group('workloads', (g) => {
       const rows = comparisonRows(g.rows);
-      return rows.length ? { ...meta(g), rows } : null;
+      return rows.length ? { ...meta(g), rows, daemon_memory: daemonMemory(g.daemon_memory) } : null;
     }),
     threads: group('threads', (g) => {
       const points = (v: unknown): ThreadsPoint[] =>

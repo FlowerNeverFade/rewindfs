@@ -164,7 +164,7 @@ src/
     evidence/           实测证据（全部数据驱动）：charts/ 里是正确性账本（Checks）、时间旅行折线（LineChart）、资源表（Resources）、
                         分块方式对比（MethodBars）、逐版本增长（Growth）、Guardian 的写法表与良性负载表，
                         “发现、修复、复测”证据带（Fixes），
-                        以及性能几块：开销分解（Overhead）、写入流水线小表（Micro）、真实负载（RatioBars）、线程数与调度提示（Threads）
+                        以及性能几块：开销分解（Overhead）、写入流水线小表（Micro）、真实负载（RatioBars；图下那段守护进程的常驻内存是 DaemonMemory）、线程数与调度提示（Threads）
     replay/             真机回放：asciicast v2 播放器（内置一个小型终端模拟器 vt.ts）
     arch/               架构与代码地图、相关工作对比表
     footer/
@@ -199,13 +199,13 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    | 正确性与崩溃一致性 | `correctness.difftest`、`correctness.undotest`、`coretest`、`crash`（含负载自己统计的操作数，以及两类针对测试本身的检查） | 账本：每项测试的规模、核对次数、各类不一致之和 |
    | 发现、修复、复测 | `fixes.items[]`：同一个复现脚本 / 同一项测试，在修复之前的版本与当前版本上各量到多少（Guardian 各项的“修复之前”只取告警条数与被改写的文件数） | 一排紧凑的小卡片：两边各一个最要紧的数和所用的版本；性能类的修复列出指标的之前与之后 |
    | 时间旅行的耗时 | `timetravel.sizes.<N>`（各取中位数） | 双对数折线：恢复整棵树 / 按进程撤销 / 列出差异 / 打标签 |
-   | 资源开销 | `resources.by_files` 与 `timetravel.sizes.<N>` 的 `build`、`remount`、`walk` | 表（规模横着排） |
+   | 资源开销 | `resources.by_files` 与 `timetravel.sizes.<N>` 的 `build`、`remount`、`walk`；图下说明里的块缓存默认上限取自 `resources._doc` 里的那句话 | 表（规模横着排）；说明里另点出真实负载那一轮结束时的内存（数据见下一行） |
    | 分块方式对比 | `space.offline.<语料>.methods` | 每份语料一格、每种方式一条（合计倍数），按“一棵目录树 / 单个大文件”分两栏 |
    | 逐版本增长 | `space.live.<语料>.growth` | 小折线图（哪几份语料画进图里见 `GROWTH_CORPORA`，其余只进表格） |
    | Guardian | `guardian.detect.forms`（含告警落在哪一层、一次试验最多几条告警）、`guardian.benign.workloads`、`guardian.multi_alert`（多条告警逐条回滚的专项检查）、`guardian.weak_signature`（两字节文件头盲区的专项检查）、`guardian.cost`（只取“开 ÷ 关”的比值） | 每种写法一行，加一张良性负载表 |
    | 开销分解 | `metrics[]` 里 `perf.seq` / `perf.rand` / `perf.meta` 的中位数；取哪十行见 `PERF_OVERVIEW`：评测报告 `perf-overview` 一图的九行，外加报告第 3 节表里“每次写都 fsync 的随机写”（最吃亏的一项，页面上不藏它）；分内存组、磁盘组 | 每项操作一行：对数轴上“原生 → 透传 → RewindFS”两段，另有一栏按每次操作多花的时间算 FUSE 机制占多少 |
    | 写入流水线各阶段的吞吐 | `micro.rows[]`（内核库的单线程微基准；取哪几行见 `MICRO_ROWS`，每行各次重复取中位数——这是转换脚本里唯一的一处计算） | 小表：阶段 × 两种数据，每列最慢的单独阶段标出来 |
-   | 真实负载耗时 | `realworld.ratios`（`all_checks_pass` / `crosscheck_consistent` 不是 true 时转换脚本拒绝写入） | 相对原生的横条 |
+   | 真实负载耗时 | `realworld.ratios`（`all_checks_pass` / `crosscheck_consistent` 不是 true 时转换脚本拒绝写入）；`realworld.daemon_memory`（这一轮里守护进程的常驻内存——历史全部留着，一路涨，是一个不利的数字，照样放） | 相对原生的横条；图下一段写守护进程的常驻内存 |
    | 线程数与调度提示 | `threads.rewind.<配置>` 与 `threads.findings.rewind`（summary 里没有这一节时，页面上整块不出现） | 三张小折线图：核心频率、单路顺序读、8 路随机读，各分提示开 / 关 |
 
    **哪些数字可以进页面**由转换脚本把关，页面只管显示：
@@ -218,6 +218,7 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    - 不管哪种情况，每一节的版本戳（`section_versions` / `_version`）都必须与 summary 当前的内核版本一致，否则不取。
    - 转换完会拿 `summary.headline` 里的十几个数与转出来的结果逐项核对，对不上就拒绝写入（防止取错字段）。
    - 图下方的测法说明里引用的几个参数（“4 KiB 的文件”“每块 46 字节的记录头”等）必须能在 summary 对应那一节的 `_doc` 里找到，找不到同样拒绝写入：测法变了，说明文字得跟着改。
+     块缓存的默认上限（`--cache-mb`）在 summary 里只写在说明文字里，转换脚本从那句话里取（“块缓存默认上限 N MiB”），不在脚本里写死；取不到、或者两节写得不一样，同样拒绝写入。
    - 比率、倍数一律由页面从字节数算（定义同 summary 的 `space._doc.ratios`），脚本只搬运、不推算。
 
    每一组有三种状态：有数据 → 画图；列在 `pending` 里 → “等待数据”；两者都不是 → “这组数据没有测”。
@@ -225,7 +226,7 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    `npm run verify` 的 evidence 一组检查页面上的结论与数据一致，并检查没有出现“全部拦截 / 零误报”这类说法。
    映射逻辑有测试（`tests/convert-results.test.ts`，用的是手写的夹具，不是实测数字）。
 
-   **仓库里这份 `results.json`** 由 `npm run results` 从 `status = complete` 的 summary 转换而来（summary 生成于 2026-12-02T05:25:17+0800，各节全部出自 M2.5 / git 5679424）：
+   **仓库里这份 `results.json`** 由 `npm run results` 从 `status = complete` 的 summary 转换而来（所用 summary 的生成时间记在它的 `generated_at` 里，各节全部出自 M2.5 / git 5679424）：
    十一组数据全部有数，`pending` 为空，与 `summary.headline` 的 15 项核对一致。`tests/results-consistency.test.ts` 会把 summary 重新转换一遍、与仓库里的文件逐字段比对，
    并把“开销分解”的行与评测报告总览图的数据（`bench/figures/data/perf-overview-*.csv`）逐行比对——手改过，或者 summary 更新后忘了重新转换，测试就不过。
 

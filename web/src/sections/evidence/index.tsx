@@ -27,6 +27,7 @@ import { METHOD_COLORS, MethodBars, MethodTables, bestOther } from './charts/Met
 import { MicroTable, slowestStage } from './charts/Micro';
 import { OVERHEAD_LEGEND, OverheadChart, OverheadTable, fmtTimes } from './charts/Overhead';
 import { RatioBars, sysColor } from './charts/RatioBars';
+import { DaemonMemoryNote, fmtMib } from './charts/DaemonMemory';
 import { ResourceTable } from './charts/Resources';
 import { THREADS_LEGEND, ThreadsPanels, ThreadsTable } from './charts/Threads';
 import { DataTable, Region, Slot, type Col } from './charts/kit';
@@ -252,6 +253,10 @@ export function Evidence() {
   });
   const wlPassMin = wlPass.length ? wlPass.reduce((a, b) => (b.v < a.v ? b : a)) : null;
   const wlPassMax = wlPass.length ? wlPass.reduce((a, b) => (b.v > a.v ? b : a)) : null;
+  // 真实负载那一轮里守护进程的常驻内存：不利的数字，两处都写——“真实负载耗时”的图下面写全，“资源开销”的说明里点出来
+  const dm = wl && !wlPh ? wl.daemon_memory : null;
+  const rcMaxRss = Math.max(0, ...(rc?.rows ?? []).flatMap((row) => [row.rss_mb_after_build, row.rss_mb_after_rounds]).filter((v): v is number => v != null));
+  const dmBeyondTable = !!dm && !!rc && dm.rewindfs.last_mb > rcMaxRss;
   const th = r.threads;
   const thPh = isPlaceholder(r, th);
   const thHint = th?.hint;
@@ -495,6 +500,9 @@ export function Evidence() {
               <>
                 这是设计上的取舍，也是目前最大的局限：内存跟着文件数和版本数一起涨。
                 {rc?.rss_bytes_per_file != null && !rcPh && `按最小与最大两个规模之差估算，每多一个文件约多占 ${fmtBytes(rc.rss_bytes_per_file)}。`}
+                {dm &&
+                  !rcPh &&
+                  `${dmBeyondTable ? '表外还有一个更大的数：' : ''}真实工具负载那一轮${dm.versions != null ? `留下 ${fmtNum(dm.versions)} 个版本，` : ''}结束时守护进程占 ${fmtMib(dm.rewindfs.last_mb)}（见下面的“真实负载耗时”）。`}
               </>
             }
             note={rc?.note}
@@ -800,8 +808,22 @@ export function Evidence() {
             }
             legend={sysLegend}
             note={wl?.note}
-            chart={wl && <RatioBars rows={wl.rows} systems={r.systems} focus={focus} baseline={baseline} />}
-            table={wl && <DataTable caption="真实负载在三类对象上的耗时（越低越好）" cols={compareCols('x')} rows={wl.rows} />}
+            chart={
+              wl && (
+                <>
+                  <RatioBars rows={wl.rows} systems={r.systems} focus={focus} baseline={baseline} />
+                  {dm && <DaemonMemoryNote m={dm} kinds={wl.rows.length} />}
+                </>
+              )
+            }
+            table={
+              wl && (
+                <>
+                  <DataTable caption="真实负载在三类对象上的耗时（越低越好）" cols={compareCols('x')} rows={wl.rows} />
+                  {dm && <DaemonMemoryNote m={dm} kinds={wl.rows.length} />}
+                </>
+              )
+            }
           />
 
           {showThreads && (

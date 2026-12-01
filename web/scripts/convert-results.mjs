@@ -303,6 +303,20 @@ export function convert(summary, { final = [], preview = false, provisional = ''
       if (!text.includes(t)) problems.push(`“${section}”一节的说明（_doc）里找不到“${t}”：页面上的测法说明引用了它，请核对测法之后改 convert-results.mjs 里对应的说明文字`);
     }
   };
+  /**
+   * 块缓存的默认上限（MiB）。summary 里它只写在说明文字里（“块缓存默认上限 512 MiB”“块缓存（默认上限 512 MiB）”），
+   * 从那句话里取：取不到算问题，不猜，也不在这里写死一个数。各处取到的记在 cacheLimits 里，最后核对它们是同一个数。
+   */
+  const cacheLimits = [];
+  const cacheLimitMb = (section, doc) => {
+    const hit = /块缓存[（(]?默认上限\s*(\d+)\s*MiB/.exec(docText(doc));
+    if (!hit) {
+      problems.push(`“${section}”的说明（_doc）里找不到“块缓存默认上限 N MiB”：页面上的说明引用了它，请核对之后改 convert-results.mjs 里对应的说明文字`);
+      return null;
+    }
+    cacheLimits.push([section, Number(hit[1])]);
+    return Number(hit[1]);
+  };
 
   const emit = (key, build) => {
     if (!groupOk(key)) {
@@ -579,9 +593,11 @@ export function convert(summary, { final = [], preview = false, provisional = ''
       return null;
     }
     report.push(`资源开销：${rows.length} 个规模`);
-    needDoc('resources', ['256 MiB']);
+    const cacheMb = cacheLimitMb('resources', summary.resources?._doc);
     return {
-      note: '与“时间旅行”是同一批挂载点。“几轮之后”指三轮“删光—恢复—改写—撤销”之后。每个文件的内存是按最小与最大两个规模之差估算的，包含块缓存里的内容（块缓存默认上限 256 MiB），所以是上界而不是纯元数据开销。',
+      note: `与“时间旅行”是同一批挂载点。“几轮之后”指三轮“删光—恢复—改写—撤销”之后。每个文件的内存是按最小与最大两个规模之差估算的，包含块缓存里的内容${
+        cacheMb != null ? `（块缓存默认上限 ${cacheMb} MiB）` : ''
+      }，所以是上界而不是纯元数据开销。`,
       rows,
       rss_bytes_per_file: num(summary.resources?.rss_bytes_per_file),
     };
@@ -852,11 +868,31 @@ export function convert(summary, { final = [], preview = false, provisional = ''
     const rw = summary.realworld;
     const checked = rw.all_checks_pass === true && rw.crosscheck_consistent === true;
     if (rw.all_checks_pass === false || rw.crosscheck_consistent === false) problems.push('真实负载：summary.realworld 里有没通过的检查项（all_checks_pass / crosscheck_consistent 不是 true）');
+    // 这一轮里守护进程的常驻内存 ← realworld.daemon_memory。不利的数字照样取：RewindFS 的历史一直留着，内存一路涨
+    const dm = rw.daemon_memory;
+    let daemonMemory = null;
+    if (isObj(dm) && isObj(dm.rewind) && num(dm.rewind.first_mb) != null && num(dm.rewind.last_mb) != null) {
+      // 页面上那段话的说法（每次负载结束时读一次、每类对象一个守护进程、历史留着、第一次与最后一次、版本数只算负载本身）都以这段说明为据
+      needDoc('realworld.daemon_memory', ['每次负载结束时', '只有一个守护进程', '历史一直留着', '第一次与最后一次', '负载本身累计'], dm._doc);
+      const pt = isObj(dm.passthru) && num(dm.passthru.min_mb) != null && num(dm.passthru.max_mb) != null ? { min_mb: num(dm.passthru.min_mb), max_mb: num(dm.passthru.max_mb) } : null;
+      daemonMemory = {
+        runs: num(dm.rewind.runs),
+        rewindfs: { first_mb: num(dm.rewind.first_mb), last_mb: num(dm.rewind.last_mb) },
+        passthrough: pt,
+        operations: num(dm.rewind.history?.operations),
+        versions: num(dm.rewind.history?.versions),
+        cache_limit_mb: cacheLimitMb('realworld.daemon_memory', dm._doc),
+      };
+      report.push(`真实负载 · 这一轮里守护进程的常驻内存：RewindFS ${daemonMemory.rewindfs.first_mb} → ${daemonMemory.rewindfs.last_mb} MiB${pt ? `，透传 ${pt.min_mb}–${pt.max_mb} MiB` : ''}`);
+    } else {
+      report.push('真实负载：summary.realworld.daemon_memory 里没有数据（页面上不写守护进程内存那一段）');
+    }
     return {
       note: `真实工具各跑若干次，取墙上时间的中位数；三个对象都在内存盘上（原生 tmpfs / FUSE 透传到 tmpfs / RewindFS 的数据目录在 tmpfs）。${
         checked ? '这同时是兼容性测试：每个负载的结果逐项核对过（目录树、git 提交哈希、程序输出、sqlite 查询），三类对象完全一致。' : ''
       }`,
       rows,
+      ...(daemonMemory ? { daemon_memory: daemonMemory } : {}),
     };
   });
 
@@ -907,6 +943,11 @@ export function convert(summary, { final = [], preview = false, provisional = ''
         : {}),
     };
   });
+
+  // ---- 块缓存的默认上限在各节的说明里应当是同一个数
+  if (new Set(cacheLimits.map(([, v]) => v)).size > 1) {
+    problems.push(`块缓存默认上限在各节的说明里写得不一样：${cacheLimits.map(([s, v]) => `${s} 写的是 ${v} MiB`).join('，')}`);
+  }
 
   // ---- 与 summary.headline 逐项核对：防止取错字段
   const h = isObj(summary.headline) ? summary.headline : {};

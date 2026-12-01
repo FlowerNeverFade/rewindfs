@@ -1828,8 +1828,9 @@
   background: none;
 }
 
-/* 开销分解图下面：RewindFS 不比透传慢的那几项为什么 */
-.ev-oh__why {
+/* 开销分解图下面：RewindFS 不比透传慢的那几项为什么；真实负载图下面：这一轮里守护进程用了多少内存 */
+.ev-oh__why,
+.ev-wl__why {
   margin-top: 14px;
   max-width: 74em;
   color: var(--text-2);
@@ -1837,7 +1838,8 @@
   line-height: 1.7;
   text-wrap: pretty;
 }
-.ev-oh__why b {
+.ev-oh__why b,
+.ev-wl__why b {
   color: var(--text-1);
   font-weight: 600;
 }

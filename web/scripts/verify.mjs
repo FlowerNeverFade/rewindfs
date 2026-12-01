@@ -217,6 +217,24 @@ try {
       const t = dom.regions.workloads.title;
       check('evidence', '真实负载：结论句点名相对透传最好与最差的两个负载', t.includes(lo.label) && t.includes(hi.label) && t.includes(lo.v.toFixed(2)), t);
     }
+    if (data.workloads?.daemon_memory && !pending.includes('workloads')) {
+      // 这一轮里守护进程的常驻内存是一个不利的数字：页面上要有，两处的数都来自数据
+      const m = data.workloads.daemon_memory;
+      const [para, resSub] = await page.evaluate(() => [document.getElementById('ev-daemon-memory')?.textContent ?? '', document.querySelector('#ev-resources .ev-region__sub')?.textContent ?? '']);
+      const want = [
+        `${n(m.rewindfs.first_mb)} MiB`,
+        `${n(m.rewindfs.last_mb)} MiB`,
+        ...(m.versions != null ? [`${n(m.versions)} 个版本`] : []),
+        ...(m.cache_limit_mb != null ? [`${n(m.cache_limit_mb)} MiB`] : []),
+        ...(m.passthrough ? [`${n(m.passthrough.min_mb)}–${n(m.passthrough.max_mb)} MiB`] : []),
+      ];
+      check('evidence', '真实负载：图下写着这一轮里守护进程的常驻内存，数字来自数据', want.every((w) => para.includes(w)), para.slice(0, 110));
+      check('evidence', '资源开销：说明里点出了真实负载那一轮结束时的内存', resSub.includes(`${n(m.rewindfs.last_mb)} MiB`), resSub.slice(-64));
+      if (data.resources && !pending.includes('resources') && m.cache_limit_mb != null) {
+        const note = await page.evaluate(() => document.querySelector('#ev-resources .ev-region__note')?.textContent ?? '');
+        check('evidence', '资源开销：图下说明里的块缓存上限与数据一致', note.includes(`块缓存默认上限 ${n(m.cache_limit_mb)} MiB`) && (note.match(/块缓存默认上限/g) ?? []).length === 1, note.slice(-60));
+      }
+    }
     if (data.throughput && !pending.includes('throughput')) {
       const rows = data.throughput.backends[0].rows;
       const notSlower = rows.filter((x) => x.values.rewindfs != null && x.values.passthrough / x.values.rewindfs < 0.97);

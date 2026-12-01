@@ -165,7 +165,7 @@ try {
       );
     }
     await scrollTo(page, '#ev-timetravel', 68);
-    await shot(page, '53-evidence-timetravel.png', '实测证据 · 时间旅行的耗时（恢复 / 按进程撤销 / 列出差异 / 打标签，随文件数）与资源开销表');
+    await shot(page, '53-evidence-timetravel.png', '实测证据 · 时间旅行的耗时（恢复 / 按进程撤销 / 列出差异 / 打标签，随文件数）与资源开销表（说明里点出真实负载那一轮结束时的内存）');
     await scrollTo(page, '#ev-space', 68);
     await shot(page, '54-evidence-space.png', '实测证据 · 分块方式对比（五份语料 × 五种方式的合计倍数）与逐版本增长（挂载后的实测）');
     await scrollTo(page, '#ev-guardian', 68);
