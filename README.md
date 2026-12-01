@@ -97,7 +97,7 @@ $ rewind guard rollback 2
 ✔ undid 5 operation(s): 5 change(s) reverted as transaction @56
 ```
 
-以上输出取自 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)，由 [`scripts/demo.sh`](scripts/demo.sh) 在真实挂载点上生成，可以自己重跑。
+以上输出取自 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)，由 [`scripts/demo.sh`](scripts/demo.sh) 在真实挂载点上生成，可以自己重跑（摘录时 `…` 表示省略，`ls` 的多行输出并成了一行，命令后面的 `#` 注释是加的）。
 
 不想装任何东西也能体验：用浏览器打开 [`web/dist/index.html`](web/dist/index.html)（单文件、可离线）。
 页面里跑的不是动画，而是**同一份 Rust 内核编译成的 WebAssembly**。
