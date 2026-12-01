@@ -149,6 +149,12 @@ def crash(raw):
                 classes[k] += n
         return {
             "rounds": len(rs), "rounds_checked": sum(1 for r in rs if r.get("verify")), "rounds_ok": sum(1 for v in ver if v.get("ok")),
+            # 负载自己的统计：做了多少次写入 / 删除，其中多少次的 fsync 成功返回并记入了确认日志
+            "load_operations": sum((r.get("load") or {}).get("ops") or 0 for r in rs),
+            "load_acknowledged": sum((r.get("load") or {}).get("acknowledged") or 0 for r in rs),
+            # 评测工具自身的健全性：文件系统没了之后负载应当自己停下（不该被脚本超时杀掉），挂载点底下的目录应当一直是空的
+            "loads_killed_by_harness": sum(1 for r in rs if "load" in r and ((r.get("load") or {}).get("ops") is None or r.get("load_timed_out"))),
+            "rounds_with_files_under_mountpoint": sum(1 for r in rs if r.get("mountpoint_leftover")),
             "acknowledged_files_checked": sum(c.get("acknowledged_files") or 0 for c in chk),
             "violations": sum(c.get("violations") or 0 for c in chk),
             "file_states": dict(sorted(classes.items())),
@@ -167,6 +173,8 @@ def crash(raw):
                     "重新挂载后检查每个已确认的文件。",
             "file_states": "durable = 内容就是最后一次确认的版本；newer = 比确认的更新（确认之后又写成功了一次）；absent_ok = 文件从未被确认过，不存在是允许的；"
                            "partial 等其它类别见 crash.jsonl。violations = 违反“已确认的数据不丢、不出现从未写过的内容”的文件数（应为 0）。",
+            "load": "load_operations / load_acknowledged = 负载进程自己统计的操作数与已确认（fsync 成功）的次数；loads_killed_by_harness = 文件系统消失后负载没有自己停下、"
+                    "被脚本超时杀掉的回合数（应为 0）；rounds_with_files_under_mountpoint = 挂载前发现挂载点底下的目录里有文件的回合数（应为 0）。",
         },
         "total": agg(cr), "by_mode": {k: agg(v) for k, v in sorted(by.items())},
     }
@@ -359,8 +367,9 @@ def guardian(raw):
     out = {"_version": version_of(rows), "_doc": {
         "detect": "合成的批量覆写负载（把测试目录里的测试文件覆写成随机字节）以若干种形态运行，每次试验用全新的挂载。"
                   "files_overwritten_before_denial = 第一次写入被拒绝（EROFS）之前已经被覆写的文件数；ms_to_denial = 从第一次覆写到第一次被拒绝的时间；"
-                  "alert_scope = 告警落在哪一层（job = 负载自己的作业，enclosing-job = 启动这些进程的外层作业，login-session = 登录会话）；"
-                  "files_lost_after_recovery = 回滚（告警时）或 restore（未告警时）之后与参考副本仍不一致的文件数，应为 0。",
+                  "alert_scope = 第一条告警落在哪一层（job = 负载自己的作业，enclosing-job = 启动这些进程的外层作业，login-session = 登录会话）；各次试验不一致时是一个列表，"
+                  "alert_scope_counts 给出每一层各有几次；alerts_max = 一次试验里最多出现几条告警，trials_with_several_alerts = 出现不止一条告警的试验数；"
+                  "files_lost_after_recovery = 把所有告警逐条回滚（告警时）或 restore（未告警时）之后与参考副本仍不一致的文件数，应为 0。",
         "benign": "良性负载在 Guardian 开启（freeze）的挂载点上运行。false_alarm = 出现了“批量高熵改写”告警；mass_delete_hints = 只提示、不冻结的“批量删除”提示数。",
         "cost": "同一组写入负载在 Guardian 关闭与开启时的吞吐（中位数）及其比值",
     }}
@@ -375,13 +384,19 @@ def guardian(raw):
         for f in order:
             rs = by[f]
             scopes = sorted({r.get("alert_scope") for r in rs if r.get("alert_scope")})
+            counts = defaultdict(int)
+            for r in rs:
+                if r.get("alert_scope"):
+                    counts[r["alert_scope"]] += 1
             forms.append({
                 "form": f, "what": rs[0].get("what"), "launch": rs[0].get("launch"), "trials": len(rs), "detected": sum(1 for r in rs if r["detected"]),
                 "files_available": rs[0]["files"],
                 "files_overwritten": stat([r["files_overwritten"] for r in rs]),
                 "files_overwritten_before_denial": stat([r.get("files_overwritten_before_first_denial") for r in rs]),
                 "ms_to_denial": stat([r.get("ms_first_write_to_first_denial") for r in rs]),
-                "alert_scope": scopes[0] if len(scopes) == 1 else scopes,
+                "alert_scope": scopes[0] if len(scopes) == 1 else scopes, "alert_scope_counts": dict(counts),
+                "alerts_max": max((r.get("alerts") or 0) for r in rs), "trials_with_several_alerts": sum(1 for r in rs if (r.get("alerts") or 0) > 1),
+                "recovery_errors": sum(len(r.get("recovery_errors") or []) for r in rs),
                 "recovery": sorted({r["recovery"] for r in rs}), "recovery_ms": stat([r["recovery_secs"] * 1000 for r in rs]),
                 "files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in rs),
             })
@@ -392,6 +407,18 @@ def guardian(raw):
             "trials_total": len(det), "trials_detected": sum(1 for r in det if r["detected"]),
             "max_files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in det),
             "max_files_overwritten_before_denial_when_detected": max((r.get("files_overwritten_before_first_denial") or 0) for r in det if r["detected"]) if any(r["detected"] for r in det) else None,
+        }
+    mu = [r for r in rows if r.get("test") == "multi-alert"]
+    if mu:
+        out["multi_alert"] = {
+            "_doc": "专项检查：两个互不相干的进程先后各改写一批文件，各自触发一条告警；把每条告警各回滚一次之后与参考副本比较。"
+                    "differing_after_each_rollback = 每回滚一条之后还不一致的文件数（最后一个应为 0）。",
+            "trials": len(mu), "alerts": stat([r["alerts"] for r in mu]), "files_overwritten": stat([r["files_overwritten"] for r in mu]),
+            "differing_before_recovery": stat([r["entries_differing_before_recovery"] for r in mu]),
+            "differing_after_each_rollback": [r.get("entries_differing_after_each_rollback") for r in mu],
+            "alert_scopes": sorted({x for r in mu for x in (r.get("alert_scopes") or [])}),
+            "recovery_errors": sum(len(r.get("recovery_errors") or []) for r in mu),
+            "max_files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in mu),
         }
     if ben:
         out["benign"] = {

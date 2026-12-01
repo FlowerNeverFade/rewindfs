@@ -288,7 +288,10 @@ def fig_guardian_detect(d, mode):
         if detected[i]:
             ms = (f.get("ms_to_denial") or {}).get("median")
             when = "" if ms is None else (f" · {ms:,.0f} ms" if ms < 1000 else f" · {ms / 1000:.1f} s")
-            left = f"● 拦住：冻结{SCOPE_NAME.get(scope, '?') if isinstance(scope, str) else '?'}{when}"
+            if not isinstance(scope, str):      # 各次试验落在不同的层：取次数最多的那一层
+                cnt = f.get("alert_scope_counts") or {}
+                scope = max(cnt, key=cnt.get) if cnt else None
+            left = f"● 拦住：冻结{SCOPE_NAME.get(scope, '?')}{when}"
             color = t["good"]
         else:
             left = "▲ 没有触发告警"
@@ -413,28 +416,34 @@ def fig_realworld(d, mode):
     return T.save(fig, "realworld-overview", mode, table, ["workload", "native_secs", "passthru_secs", "rewind_secs", "passthru_over_native", "rewind_over_native"])
 
 
-# ───────────────────────────── 工作线程数 ─────────────────────────────
+# ───────────────────────────── 线程数与调频 ─────────────────────────────
 
 def fig_threads(d, mode):
-    """事件循环线程数的取舍：三个小面板（单路顺序读、8 路随机读、工作线程所在核心的频率），各用各的纵轴。"""
+    """调度提示开 / 关 × 事件循环线程数：三个小面板（工作线程所在核心的频率、单路顺序读、8 路随机读），各用各的纵轴。
+
+    只画 RewindFS：实线 = 提示开（M2.5 起的默认行为），灰线 = 提示关（M2.4 及以前），◇ = 提示关、8 个线程绑在 2 个核上的对照。
+    透传对照组的数字在报告的表里（它每个请求只做一次内存拷贝，对频率不敏感）。
+    """
     th = d.s.get("threads")
-    if not th or not th.get("rewind"):
+    rw = (th or {}).get("rewind")
+    if not rw:
         return None
     t = T.apply(mode)
     order = th["order"]
-    plain = [c for c in order if "@" not in c]
-    ctrl = [c for c in order if "@" in c]
-    xs = {c: float(i) for i, c in enumerate(plain)}
-    for j, c in enumerate(ctrl):
-        xs[c] = len(plain) + 0.25 + j
-    kinds = [k for k in ("passthru", "rewind") if th.get(k)]
-    workers = lambda c: (th["rewind"].get(c) or th.get("passthru", {}).get(c) or {}).get("workers")  # noqa: E731
-    panels = [("单路顺序读（MiB/s）", "seqread_1", "value", 1.0),
-              ("8 路 4 KiB 随机读（千次/秒）", "randread_par", "value", 1e-3),
-              ("单路读期间，工作线程所在核心的频率（MHz）", "seqread_1", "freq_mhz", 1.0)]
+    on = [c for c in order if c.startswith("b") and c in rw]
+    off = [c for c in order if c.startswith("p") and "@" not in c and c in rw]
+    ctrl = [c for c in order if "@" in c and c in rw]
+    if not on or not off:
+        return None
+    workers = sorted({rw[c]["workers"] for c in on + off})
+    xpos = {w: float(i) for i, w in enumerate(workers)}
+    xc = len(workers) + 0.3
+    panels = [("单路读期间，工作线程所在核心的频率（MHz）", "seqread_1", "freq_mhz", 1.0),
+              ("单路顺序读（MiB/s）", "seqread_1", "value", 1.0),
+              ("8 路 4 KiB 随机读（千次/秒）", "randread_par", "value", 1e-3)]
 
-    def get(kind, c, op, field, scale):
-        e = ((th.get(kind) or {}).get(c) or {}).get(op) or {}
+    def get(c, op, field, scale):
+        e = (rw.get(c) or {}).get(op) or {}
         v = e.get(field)
         v = v.get("median") if isinstance(v, dict) else v
         return None if v is None else v * scale
@@ -442,56 +451,59 @@ def fig_threads(d, mode):
     fig, axes = plt.subplots(1, 3, figsize=(12.4, 4.7))
     T.margins(fig, 0.62, 0.5, 1.62, 1.0, wspace=0.3)
     table = []
+    series = [("on", on, t["rewind"], "调度提示开"), ("off", off, t["native"], "调度提示关")]
     for ax, (title, op, field, scale) in zip(axes, panels):
         T.style_axis(ax, t)
-        vals = [v for k in kinds for c in order for v in [get(k, c, op, field, scale)] if v is not None]
+        vals = [v for c in on + off + ctrl for v in [get(c, op, field, scale)] if v is not None]
         top = max(vals) if vals else 1
         ax.set_ylim(0, top * 1.2)
-        ax.set_xlim(-0.5, max(xs.values()) + 0.55)
-        for kind in kinds:
-            pts = [(xs[c], get(kind, c, op, field, scale), c) for c in plain]
-            pts = [p for p in pts if p[1] is not None]
-            ax.plot([p[0] for p in pts], [p[1] for p in pts], color=t[kind], linewidth=2.0, zorder=4)
-            for x_, y, c in pts:
-                T.dot(ax, x_, y, t[kind], t, size=8)
-            for c in ctrl:
-                y = get(kind, c, op, field, scale)
-                if y is not None:
-                    ax.plot([xs[c]], [y], marker="D", markersize=7.5, markerfacecolor=t["surface"], markeredgecolor=t[kind], markeredgewidth=2.0, linestyle="none", zorder=6)
-            # 有选择地标数值：只标 RewindFS 的最高点、默认值（8 个线程）和对照组；透传只标默认值
-            label = set()
-            if kind == "rewind" and pts:
-                label.add(max(pts, key=lambda p: p[1])[2])
-                label.update(ctrl)
-            label.add("w8")
-            for c in label:
-                y = get(kind, c, op, field, scale)
-                if y is None:
-                    continue
-                other = [get(k, c, op, field, scale) for k in kinds if k != kind]
-                below = any(o is not None and o > y and (o - y) < top * 0.16 for o in other) or (kind == "passthru" and any(o is not None and o > y for o in other))
-                ax.annotate(f"{y:,.0f}", (xs[c], y), xytext=(0, -9 if below else 8), textcoords="offset points", ha="center", va="top" if below else "bottom",
-                            fontsize=8.5, color=t["text1"], bbox=dict(boxstyle="square,pad=0.1", facecolor=t["surface"], edgecolor="none"), zorder=7)
-        for kind in kinds:
-            for c in order:
-                table.append([title, kind, c, workers(c), get(kind, c, op, field, 1.0)])
-        ax.set_xticks([xs[c] for c in order])
-        ax.set_xticklabels([(f"{workers(c)}\n（默认）" if c == "w8" else str(workers(c))) if c in plain else f"{workers(c)} ◇\n绑在 2 个核上" for c in order], fontsize=9.0)
+        ax.set_xlim(-0.5, (xc if ctrl else len(workers) - 1) + 0.6)
+        ends = {}
+        for key, cs, color, _name in series:
+            pts = [(xpos[rw[c]["workers"]], get(c, op, field, scale), rw[c]["workers"]) for c in cs]
+            pts = [q for q in pts if q[1] is not None]
+            ax.plot([q[0] for q in pts], [q[1] for q in pts], color=color, linewidth=2.0, zorder=4 if key == "on" else 3)
+            for x_, y, _w in pts:
+                T.dot(ax, x_, y, color, t, size=8)
+            ends[key] = {w: y for _x, y, w in pts}
+        for c in ctrl:
+            y = get(c, op, field, scale)
+            if y is not None:
+                ax.plot([xc], [y], marker="D", markersize=7.5, markerfacecolor=t["surface"], markeredgecolor=t["native"], markeredgewidth=2.0, linestyle="none", zorder=6)
+                ax.annotate(f"{y:,.0f}", (xc, y), xytext=(0, 9), textcoords="offset points", ha="center", va="bottom", fontsize=8.5, color=t["text1"],
+                            bbox=dict(boxstyle="square,pad=0.1", facecolor=t["surface"], edgecolor="none"), zorder=7)
+        # 有选择地标数值：默认线程数（8）处的两个点，上方的标在上面、下方的标在下面
+        w0 = 8 if 8 in xpos else workers[-1]
+        a_, b_ = ends["on"].get(w0), ends["off"].get(w0)
+        for y, other in ((a_, b_), (b_, a_)):
+            if y is None:
+                continue
+            up = other is None or y >= other
+            ax.annotate(f"{y:,.0f}", (xpos[w0], y), xytext=(0, 8 if up else -9), textcoords="offset points", ha="center", va="bottom" if up else "top", fontsize=8.5,
+                        color=t["text1"], bbox=dict(boxstyle="square,pad=0.1", facecolor=t["surface"], edgecolor="none"), zorder=7)
+        for key, cs, _color, _name in series:
+            for c in cs:
+                table.append([title, key, c, rw[c]["workers"], get(c, op, field, 1.0)])
+        for c in ctrl:
+            table.append([title, "off, pinned", c, rw[c]["workers"], get(c, op, field, 1.0)])
+        ticks = [xpos[w] for w in workers] + ([xc] if ctrl else [])
+        labels = [f"{w}\n（默认）" if w == 8 else str(w) for w in workers] + ([f"{rw[ctrl[0]]['workers']} ◇\n绑在 {len(rw[ctrl[0]].get('pinned_cpus') or [])} 个核上"] if ctrl else [])
+        ax.set_xticks(ticks)
+        ax.set_xticklabels(labels, fontsize=9.0)
         ax.set_xlabel("事件循环线程数", fontsize=9.3)
         ax.set_title(title, loc="left", fontsize=10.3, color=t["text0"], pad=10)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
-    f = (th.get("findings") or {}).get("rewind") or {}
-    sub = "内存组，重新挂载后首次访问。"
-    sr, rp = f.get("seqread_1"), f.get("randread_par")
-    best = (th["rewind"].get(f.get("best_single_stream_config")) or {}).get("workers")
-    if sr and rp and best and best != 8:
-        sub += (f"RewindFS 单路顺序读：{best} 个线程 {sr['at_best_single']:,.0f} MiB/s，默认的 8 个线程 {sr['default']:,.0f} MiB/s；"
-                f"8 路随机读正相反（{rp['at_best_single'] / 1000:,.0f} 对 {rp['default'] / 1000:,.0f} 千次/秒）。")
-    names = {"passthru": "纯 FUSE 透传", "rewind": "RewindFS"}
+    f = ((th.get("findings") or {}).get("rewind") or {})
+    h = (f.get("hint") or {}).get("seqread_1")
+    fq = f.get("freq_mhz_single_read") or {}
+    sub = "RewindFS，内存组，重新挂载后首次访问。"
+    if h and fq.get("on") and fq.get("off"):
+        sub += f"默认的 8 个线程下，加上调度提示：核心频率 {fq['off']:,.0f} → {fq['on']:,.0f} MHz，单路顺序读 {h['off']:,.0f} → {h['on']:,.0f} MiB/s。"
     gov = "、".join((th.get("cpufreq") or {}).get("governors") or {}) or "?"
-    T.frame(fig, t, "事件循环开几个线程：单路与并发的取舍", sub,
-            [(t[k], names[k], "line") for k in kinds], _footer(d, "threads", f" · 调频策略 {gov} · 点 = 中位数，◇ = 对照（线程数不变，只限制核数）"))
-    return T.save(fig, "threads-tradeoff", mode, table, ["panel", "kind", "config", "workers", "value"])
+    T.frame(fig, t, "同样的代码，跑在多高的频率上", sub,
+            [(t["rewind"], "调度提示开（M2.5 起默认）", "line"), (t["native"], "调度提示关（M2.4 及以前）", "line")],
+            _footer(d, "threads", f" · 调频策略 {gov} · 点 = 中位数，◇ = 对照（提示关，线程数不变，只限制核数）"))
+    return T.save(fig, "threads-tradeoff", mode, table, ["panel", "hint", "config", "workers", "value"])
 
 
 FIGS = {

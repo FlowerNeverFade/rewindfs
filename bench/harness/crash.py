@@ -9,7 +9,7 @@
              （rwbench passthru --powerloss：没有 fsync 过的数据在掉电时随机丢失 / 截断，各文件相互独立），
              掉电后所有 I/O 报 EIO。一个从不 fsync 的存储引擎能通过 kill 测试，但通不过这个。
 
-每一轮：挂载 → 启动带确认日志的写入负载（rwbench crashload）→ 随机等 0.3–3 s → 注入故障 →
+每一轮：挂载 → 启动带确认日志的写入负载（rwbench crashload）→ 等它就绪 → 再随机等 0.3–3 s → 注入故障 →
 卸载残留的挂载点 → 离线 fsck → 重新挂载（计时）→ 校验：
 
   1. rwbench crashcheck：对照负载自己记的确认日志——已 fsync 的版本必须在（或被更新的版本取代）；
@@ -74,6 +74,11 @@ class Stack:
         os.makedirs(self.store, exist_ok=True)
 
     def start_rewind(self):
+        # 挂载点底下的那个目录必须是空的：负载只应当写进被测文件系统。有东西就记下来并清掉
+        # （M2.5 的第一轮评测里，旧版负载生成器在挂载点卸载之后往这里写过文件）。
+        self.leftover = sorted(os.listdir(self.mnt))[:20] if os.path.isdir(self.mnt) and not is_mounted(self.mnt) else []
+        for name in self.leftover:
+            rm_rf(os.path.join(self.mnt, name))
         port = free_port()
         t0 = time.perf_counter()
         self.rewind = subprocess.Popen([REWIND, "mount", self.store, self.mnt, "--http", f"127.0.0.1:{port}", "-f", "--guard", "off"],
@@ -199,14 +204,26 @@ def main():
                     rc, o, e = sh([REWIND, "fsck", st.store, "--no-color"], check=False, timeout=1800)
                     offline = {"rc": rc, "tail": (o + e).strip().splitlines()[-2:]}
                 mount_secs = st.start_rewind()
-                row = dict(test="crash", mode=mode, backend=args.backend, round=rnd, mount_secs=mount_secs, fsck_offline=offline)
+                row = dict(test="crash", mode=mode, backend=args.backend, round=rnd, mount_secs=mount_secs, fsck_offline=offline,
+                           mountpoint_leftover=st.leftover)
                 if rnd > 0:
                     row["verify"] = verify(st, seed, args.size_max, rng)
                     ok_rounds += row["verify"]["ok"]
                 # 新一轮负载
+                ready = st.root + "/load.ready"
+                if os.path.exists(ready):
+                    os.unlink(ready)
                 load = subprocess.Popen([RWBENCH, "crashload", "--dir", st.mnt + "/crash", "--log", st.root + "/ack.log", "--threads", str(args.threads),
-                                         "--files", str(args.files), "--seed", str(seed), "--size-max", args.size_max],
+                                         "--files", str(args.files), "--seed", str(seed), "--size-max", args.size_max,
+                                         "--mount", st.mnt, "--ready-file", ready],
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                # 等负载真正开始工作（各线程的目录已经在被测文件系统上打开）再开始倒计时：
+                # “随机等 0.3–3 秒”指的是负载已经运行了这么久，而不是负载进程启动了这么久。
+                t_ready = time.time()
+                while not os.path.exists(ready) and load.poll() is None and time.time() - t_ready < 60:
+                    time.sleep(0.002)
+                load_ready = os.path.exists(ready)
+                ready_secs = time.time() - t_ready
                 with_gc = rng.random() < args.gc_prob and rnd > 0
                 stop_gc = threading.Event()
                 gc_calls = []
@@ -225,9 +242,11 @@ def main():
                 time.sleep(delay)
                 report = st.crash()
                 stop_gc.set()
+                timed_out = False
                 try:
                     lo, le = load.communicate(timeout=60)
                 except subprocess.TimeoutExpired:
+                    timed_out = True       # 不应该发生：文件系统没了，负载应当自己停下来
                     load.kill()
                     lo, le = load.communicate()
                 try:
@@ -235,6 +254,7 @@ def main():
                 except (ValueError, IndexError):
                     ld = {"error": le[-300:]}
                 row.update(delay_secs=delay, with_gc=with_gc, gc_calls=len(gc_calls), load={k: ld.get(k) for k in ("ops", "acknowledged", "stopped_by", "secs", "error")},
+                           load_ready=load_ready, load_ready_secs=ready_secs, load_timed_out=timed_out,
                            powerloss={k: report.get(k) for k in ("files_tracked", "writes_seen", "fsyncs_seen", "unsynced_bytes_dropped", "overwritten_bytes_reverted", "error")} if report else None)
                 sink.put(**row)
                 v = row.get("verify") or {}

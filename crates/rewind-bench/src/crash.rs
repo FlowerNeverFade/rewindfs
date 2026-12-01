@@ -30,9 +30,11 @@
 use crate::util::*;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,9 +69,58 @@ fn file_path(dir: &Path, t: u64, i: u64) -> PathBuf {
     dir.join(format!("t{t}")).join(format!("f{i:04}.dat"))
 }
 
-fn fsync_dir(p: &Path) -> std::io::Result<()> {
-    File::open(p)?.sync_all()
+// ── 相对于目录描述符的文件操作 ──
+// 负载线程只在启动时按路径打开一次自己的目录，之后的一切操作都相对于那个描述符。原因：守护进程被杀、挂载点被卸载之后，
+// **路径**指向的是挂载点底下的那个普通目录 —— 按路径操作的负载会在那里继续写、继续 fsync、继续记“已确认”，
+// 而这些写入从来没有经过被测文件系统（M2.5 的第一轮评测里出现过，见 bench/REPORT.md 第 2 节）。
+// 目录描述符则始终指向原来那个文件系统：它断开之后，每个操作都得到 ENOTCONN。
+
+fn cname(name: &str) -> CString {
+    CString::new(name).expect("file names contain no NUL byte")
 }
+
+fn os_result(rc: libc::c_int) -> std::io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn openat_trunc(d: &File, name: &str) -> std::io::Result<File> {
+    let c = cname(name);
+    let fd = unsafe { libc::openat(d.as_raw_fd(), c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn renameat(d: &File, from: &str, to: &str) -> std::io::Result<()> {
+    let (a, b) = (cname(from), cname(to));
+    os_result(unsafe { libc::renameat(d.as_raw_fd(), a.as_ptr(), d.as_raw_fd(), b.as_ptr()) })
+}
+
+fn unlinkat(d: &File, name: &str) -> std::io::Result<()> {
+    let c = cname(name);
+    os_result(unsafe { libc::unlinkat(d.as_raw_fd(), c.as_ptr(), 0) })
+}
+
+fn existsat(d: &File, name: &str) -> bool {
+    let c = cname(name);
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstatat(d.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0 }
+}
+
+/// `mnt` 此刻是不是一个挂载点：是的话返回挂在上面的那个文件系统的设备号。
+fn mounted_dev(mnt: &Path) -> Option<u64> {
+    let here = fs::metadata(mnt).ok()?.dev();
+    let parent = fs::metadata(mnt.join("..")).ok()?.dev();
+    (here != parent).then_some(here)
+}
+
+/// 连续出错这么多次（不论是什么错）就停下来：负载永远不应该空转。
+const MAX_ERRORS_IN_A_ROW: u32 = 64;
 
 fn en(e: &std::io::Error) -> String {
     errno_name(e.raw_os_error().unwrap_or(libc::EIO))
@@ -81,7 +132,11 @@ fn fatal(e: &std::io::Error) -> bool {
 }
 
 /// `rwbench crashload --dir D --log FILE [--threads T] [--files N] [--seed S] [--size-max B]
-///                    [--method mix|inplace|replace|nosync] [--runtime SECS] [--delete-pct P]`
+///                    [--method mix|inplace|replace|nosync] [--runtime SECS] [--delete-pct P]
+///                    [--mount MOUNTPOINT] [--ready-file FILE]`
+///
+/// `--mount`：被测文件系统的挂载点。给出之后，负载只认“启动那一刻挂在那里的那个文件系统”——它不在了就什么都不做。
+/// `--ready-file`：所有线程都已就位（目录已打开并核对过）时创建这个文件；评测脚本从这一刻起才开始倒计时。
 pub fn load_main(argv: &[String]) {
     let a = Args::parse(argv, &[]);
     let dir = PathBuf::from(a.req("dir"));
@@ -92,12 +147,30 @@ pub fn load_main(argv: &[String]) {
     let method = a.str_or("method", "mix");
     let runtime = a.f64_or("runtime", 0.0);
     let delete_pct = a.u64_or("delete-pct", 4);
+    let mount = a.str("mount").map(PathBuf::from);
+    let ready_file = a.str("ready-file").map(PathBuf::from);
+    let want_dev: Option<u64> = match &mount {
+        None => None,
+        Some(m) => match mounted_dev(m) {
+            Some(d) => Some(d),
+            None => {
+                // 守护进程已经被杀、挂载点已经卸载：接下来的 mkdir / 写入只会落到挂载点底下的普通目录里。什么都不做。
+                println!(
+                    "{}",
+                    json!({"tool": "rwbench crashload", "dir": dir.to_string_lossy(), "secs": 0.0, "ops": 0, "acknowledged": 0,
+                           "stopped_by": "not mounted: the file system under test was gone before the load started"})
+                );
+                return;
+            }
+        },
+    };
     let log = Arc::new(Mutex::new(
         fs::OpenOptions::new().create(true).append(true).open(a.req("log")).unwrap_or_else(|e| die(&format!("open log: {e}"))),
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let (n_ops, n_synced) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let first_err = Arc::new(Mutex::new(None::<String>));
+    let ready = Arc::new(AtomicU64::new(0));
     let sw = Stopwatch::start();
     let start_ms = unix_ms();
     // 续跑：从已有日志里恢复每个文件写到了第几版，保证版本号单调（多轮崩溃共用一份日志）。
@@ -119,47 +192,79 @@ pub fn load_main(argv: &[String]) {
     }
     let mut hs = Vec::new();
     for t in 0..threads {
-        let (dir, log, stop, n_ops, n_synced, first_err, method) =
-            (dir.clone(), log.clone(), stop.clone(), n_ops.clone(), n_synced.clone(), first_err.clone(), method.clone());
+        let (dir, log, stop, n_ops, n_synced, first_err, method, ready, mount) =
+            (dir.clone(), log.clone(), stop.clone(), n_ops.clone(), n_synced.clone(), first_err.clone(), method.clone(), ready.clone(), mount.clone());
         let mut ver: Vec<u64> = (0..files).map(|i| ver0.get(&(t, i)).copied().unwrap_or(0)).collect();
         hs.push(std::thread::spawn(move || {
             let say = |s: String| {
                 let mut l = log.lock().unwrap();
                 let _ = l.write_all(format!("{s}\n").as_bytes());
             };
+            // 整个负载到此为止：记下原因（只记第一个），并让其它线程也停下来。
+            let give_up = |why: String| {
+                let mut fe = first_err.lock().unwrap();
+                if fe.is_none() {
+                    *fe = Some(why);
+                }
+                stop.store(true, Ordering::Relaxed);
+            };
             let tdir = dir.join(format!("t{t}"));
-            if let Err(e) = fs::create_dir_all(&tdir) {
-                say(format!("E {t} 0 0 mkdir {}", en(&e)));
-                *first_err.lock().unwrap() = Some(format!("mkdir: {e}"));
+            let gone = "the file system under test went away before the load started";
+            if mount.as_deref().is_some_and(|m| mounted_dev(m) != want_dev) {
+                say(format!("E {t} 0 0 mkdir ENOTCONN"));
+                give_up(format!("mkdir: {gone}"));
                 return;
             }
+            if let Err(e) = fs::create_dir_all(&tdir) {
+                say(format!("E {t} 0 0 mkdir {}", en(&e)));
+                give_up(format!("mkdir: {e}"));
+                return;
+            }
+            // 线程目录：按路径访问只此一次，并核对它确实在被测文件系统上。
+            let d = match File::open(&tdir) {
+                Ok(d) => d,
+                Err(e) => {
+                    say(format!("E {t} 0 0 opendir {}", en(&e)));
+                    give_up(format!("opendir: {e}"));
+                    return;
+                }
+            };
+            if want_dev.is_some() && d.metadata().map(|m| m.dev()).ok() != want_dev {
+                say(format!("E {t} 0 0 opendir ENOTCONN"));
+                give_up(format!("opendir: {gone}"));
+                return;
+            }
+            ready.fetch_add(1, Ordering::Relaxed);
+            let errs = std::cell::Cell::new(0u32);
             let mut rng = Rng::new(seed ^ (t << 20) ^ unix_ms());
             while !stop.load(Ordering::Relaxed) {
                 let i = rng.below(files);
                 ver[i as usize] += 1;
                 let v = ver[i as usize];
-                let path = file_path(&dir, t, i);
+                let (name, tmp) = (format!("f{i:04}.dat"), format!("f{i:04}.tmp"));
                 n_ops.fetch_add(1, Ordering::Relaxed);
                 let fail = |step: &str, e: &std::io::Error| -> bool {
                     say(format!("E {t} {i} {v} {step} {}", en(e)));
+                    errs.set(errs.get() + 1);
                     if fatal(e) {
-                        let mut fe = first_err.lock().unwrap();
-                        if fe.is_none() {
-                            *fe = Some(format!("{step}: {e}"));
-                        }
+                        give_up(format!("{step}: {e}"));
+                        true
+                    } else if errs.get() >= MAX_ERRORS_IN_A_ROW {
+                        give_up(format!("{step}: {e} ({} errors in a row)", errs.get()));
                         true
                     } else {
                         false
                     }
                 };
                 // 偶尔删除一个文件，并让“删除”本身持久化。
-                if rng.below(100) < delete_pct && path.exists() {
+                if rng.below(100) < delete_pct && existsat(&d, &name) {
                     say(format!("U {t} {i} {v}"));
-                    match fs::remove_file(&path) {
-                        Ok(()) => match fsync_dir(&tdir) {
+                    match unlinkat(&d, &name) {
+                        Ok(()) => match d.sync_all() {
                             Ok(()) => {
                                 say(format!("D {t} {i} {v}"));
                                 n_synced.fetch_add(1, Ordering::Relaxed);
+                                errs.set(0);
                             }
                             Err(e) => {
                                 if fail("fsyncdir", &e) {
@@ -187,8 +292,7 @@ pub fn load_main(argv: &[String]) {
                 };
                 let data = content(seed, t, i, v, size_max);
                 say(format!("B {t} {i} {v} {m} {} {}", data.len(), h16(&data)));
-                let target = if m == 'r' { path.with_extension("tmp") } else { path.clone() };
-                let mut f = match fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&target) {
+                let mut f = match openat_trunc(&d, if m == 'r' { &tmp } else { &name }) {
                     Ok(f) => f,
                     Err(e) => {
                         if fail("open", &e) {
@@ -233,14 +337,14 @@ pub fn load_main(argv: &[String]) {
                         n_synced.fetch_add(1, Ordering::Relaxed);
                     }
                     'r' => {
-                        if let Err(e) = fs::rename(&target, &path) {
+                        if let Err(e) = renameat(&d, &tmp, &name) {
                             if fail("rename", &e) {
                                 return;
                             }
                             continue;
                         }
                         // rename 的持久化要靠目录 fsync。
-                        match fsync_dir(&tdir) {
+                        match d.sync_all() {
                             Ok(()) => {
                                 say(format!("S {t} {i} {v}"));
                                 n_synced.fetch_add(1, Ordering::Relaxed);
@@ -255,8 +359,18 @@ pub fn load_main(argv: &[String]) {
                     _ => {}
                 }
                 say(format!("C {t} {i} {v}"));
+                errs.set(0);
             }
         }));
+    }
+    // 所有线程都已打开各自的目录并核对过 → 报告“就绪”。
+    while ready.load(Ordering::Relaxed) < threads && first_err.lock().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if let Some(rf) = &ready_file {
+        if first_err.lock().unwrap().is_none() {
+            let _ = fs::write(rf, format!("{}\n", unix_ms()));
+        }
     }
     if runtime > 0.0 {
         let fe = first_err.clone();

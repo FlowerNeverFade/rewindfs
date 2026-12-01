@@ -142,6 +142,31 @@ def derive_ratios(metrics):
     return out
 
 
+def previous_version(results, metrics):
+    """上一个内核版本上量过的同一批性能指标（原始记录存档在 results/defects/perf-m2.4.jsonl），与当前版本逐项配对。
+
+    用途：缺陷 #6（守护进程的线程被按负载调频拖慢）的修复前后对照。两次测量用的是同一套脚本、同一台机器；
+    区别是内核版本，以及当前版本的透传对照组也加了同样的调度提示。
+    """
+    path = os.path.join(results, "defects", "perf-m2.4.jsonl")
+    rows = load(path)
+    if not rows:
+        return None
+    ver = next(((r.get("machine") or {}).get("rewind_version_file") for r in rows if r.get("test") == "_meta"), None)
+    old = {m["id"]: m for m in perf_metrics(rows)}
+    cur = {m["id"]: m for m in metrics}
+    pairs = []
+    for mid, m in cur.items():
+        o = old.get(mid)
+        if not o or not o.get("median") or not m.get("median") or m["labels"].get("kind") == "native":
+            continue
+        pairs.append({"id": mid, "group": m["group"], "labels": m["labels"], "unit": m["unit"], "before": o["median"], "after": m["median"],
+                      "ratio": round(m["median"] / o["median"], 4)})
+    return {"_doc": "同一批性能指标在上一个版本上的中位数（before）与当前版本（after）；ratio = after ÷ before。原生文件系统不经过守护进程，不列。"
+                    "原始记录：results/defects/perf-m2.4.jsonl。",
+            "version": ver.splitlines()[0] if ver else None, "metrics": pairs}
+
+
 def write_csv(path, metrics):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cols = ["id", "group", "op", "target", "kind", "backend", "bs", "pattern", "cache", "fsync", "threads", "config",
@@ -247,6 +272,9 @@ def main():
         "ratios": derive_ratios(metrics),
     }
     summary.update(extra)
+    prev = previous_version(args.results, metrics)
+    if prev and has_rewind:
+        summary["previous_version"] = prev
     summary["headline"] = sections.headline(summary)
     out = os.path.join(args.results, "summary.json")
     with open(out, "w", encoding="utf-8", newline="\n") as f:

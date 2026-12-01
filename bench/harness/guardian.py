@@ -183,10 +183,20 @@ def detect(sink, args):
                     a = alerts[0]
                     kind, comm = scope_kind(actors, a["actor"])
                     row.update(alert_files=a["files"], alert_score=a["score"], alert_scope=kind, alert_scope_comm=comm,
-                               alert_ops=[a["first_seq"], a["last_seq"]], alert_reasons=a["reasons"])
-                    rb, secs = t.api("guardian.rollback", {"alert": a["id"]})
-                    row.update(recovery="guardian.rollback", recovery_secs=secs, recovery_changes=len(rb.get("changes") or []),
-                               recovery_conflicts=len(rb.get("conflicts") or []), recovery_new_bytes=None)
+                               alert_ops=[a["first_seq"], a["last_seq"]], alert_reasons=a["reasons"],
+                               alert_scopes=[scope_kind(actors, x["actor"])[0] for x in alerts], alert_files_all=[x["files"] for x in alerts])
+                    # 一次负载可能触发不止一条告警：互不相干的几个进程里，先越线的那一个自己被冻结，其余的随后在外层汇合。
+                    # 恢复办法与用户看到 `rewind guard status` 之后会做的一样 —— 逐条回滚。
+                    secs, changes, conflicts, errors = 0.0, 0, 0, []
+                    for x in alerts:
+                        rb, dt = t.api("guardian.rollback", {"alert": x["id"]}, check=False)
+                        secs += dt
+                        if "changes" not in rb:
+                            errors.append(str(rb)[:300])
+                        changes += len(rb.get("changes") or [])
+                        conflicts += len(rb.get("conflicts") or [])
+                    row.update(recovery="guardian.rollback", recovery_secs=secs, recovery_changes=changes, recovery_conflicts=conflicts,
+                               recovery_errors=errors, recovery_new_bytes=None)
                 else:
                     rs, secs = t.api("restore", {"path": "/docs", "at": "before"})
                     row.update(recovery="restore", recovery_secs=secs, recovery_changes=len(rs.get("changes") or []), recovery_conflicts=0)
@@ -207,6 +217,67 @@ def detect(sink, args):
             log("destroy:", e)
         rm_rf(ref)
         rm_rf(tmp)
+
+
+def multi(sink, args):
+    """专项检查：一次事故触发不止一条告警时，把每条告警各回滚一次，文件能不能全部拿回来。
+
+    两个互不相干的进程先后进行，各处理一半的文件（各自是新会话的首进程，各自成一个作业）：第一个在自己的作业里越过阈值、
+    被冻结；第二个随后在它自己的作业里越过阈值 —— 两条告警。同时进行的互不相干进程偶尔也会出现这种情况
+    （先越线的那一个自己被冻结，它的证据从外层清掉，其余的随后在外层汇合）。
+    """
+    ref = f"{WORK}/guardian-ref-multi"
+    rm_rf(ref)
+    n = make_docs(ref + "/docs", args.files)
+    t = Target("rewind-tmpfs")
+    t.extra_flags = ["--guard", "freeze"]
+    saved = REWIND_FLAGS[:]
+    REWIND_FLAGS[:] = []
+    try:
+        for rep in range(args.reps):
+            t.setup(fresh=True)
+            docs = t.mnt + "/docs"
+            sh(["cp", "-a", ref + "/docs", docs])
+            sh(["sync", "-f", docs])
+            t.api("tag", {"name": "before"})
+            time.sleep(0.3)
+            ev = []
+            for i in range(2):
+                cmd = [RWBENCH, "overwrite", "--dir", docs, "--order", "random", "--seed", str(2000 + rep), "--mode", "inplace", "--slice", f"{i}/2"] + STOP
+                p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True, timeout=600)
+                ev.extend(parse_events(p.stdout))
+            ok = [e for e in ev if e["result"] == "ok"]
+            st = t.api("guardian.status")[0]
+            actors = st.get("actors") or t.api("actors")[0].get("actors") or {}
+            if isinstance(actors, list):
+                actors = {str(a["id"]): a for a in actors}
+            alerts = [a for a in st["alerts"] if a["kind"] == "ransomware"]
+            cmp0 = run_json([RWBENCH, "treecmp", docs, ref + "/docs"], check=False, timeout=600)
+            row = dict(test="multi-alert", rep=rep, files=n, files_overwritten=len(ok), alerts=len(alerts),
+                       alert_scopes=[scope_kind(actors, a["actor"])[0] for a in alerts], alert_files_all=[a["files"] for a in alerts],
+                       entries_differing_before_recovery=len(cmp0["diffs"]) if not cmp0["equal"] else 0)
+            after, errors, secs = [], [], 0.0
+            for a in alerts:
+                rb, dt = t.api("guardian.rollback", {"alert": a["id"]}, check=False)
+                secs += dt
+                if "changes" not in rb:
+                    errors.append(str(rb)[:300])
+                c = run_json([RWBENCH, "treecmp", docs, ref + "/docs"], check=False, timeout=600)
+                after.append(len(c["diffs"]) if not c["equal"] else 0)
+            cmp1 = run_json([RWBENCH, "treecmp", docs, ref + "/docs"], check=False, timeout=600)
+            row.update(entries_differing_after_each_rollback=after, recovery_secs=secs, recovery_errors=errors,
+                       files_lost_after_recovery=len(cmp1["diffs"]) if not cmp1["equal"] else 0, recovered_equal_to_reference=cmp1["equal"])
+            sink.put(**row, **t.describe())
+            log(f"multi-alert rep={rep} alerts={len(alerts)} scopes={row['alert_scopes']} overwritten={len(ok)} differing: before {row['entries_differing_before_recovery']}"
+                f" after each rollback {after} -> lost {row['files_lost_after_recovery']}")
+            t.destroy()
+    finally:
+        REWIND_FLAGS[:] = saved
+        try:
+            t.destroy()
+        except Exception as e:  # noqa
+            log("destroy:", e)
+        rm_rf(ref)
 
 
 # ── 良性负载 ──
@@ -366,7 +437,7 @@ def cost(sink, args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", default="detect,benign,cost")
+    ap.add_argument("--only", default="detect,multi,benign,cost")
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--files", type=int, default=240)
     ap.add_argument("--forms", default="")
@@ -379,7 +450,7 @@ def main():
     sink = Sink(args.out, fresh=args.fresh)
     sink.put(test="_meta", machine=machine_info(), args=vars(args), forms=[dict(name=n, **{k: v for k, v in c.items()}) for n, c in FORMS])
     for part in args.only.split(","):
-        {"detect": detect, "benign": benign, "cost": cost}[part](sink, args)
+        {"detect": detect, "multi": multi, "benign": benign, "cost": cost}[part](sink, args)
     sink.close()
     log("done ->", sink.path)
 

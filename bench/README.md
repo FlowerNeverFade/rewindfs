@@ -5,18 +5,20 @@
 >
 > 分工说明：评测工具（`rwbench`）、测试方法、性能 / 正确性 / 崩溃 / 真实负载的编排脚本由独立于内核作者的
 > “测试与评测”环节设计并跑出第一轮结果，期间发现了 REPORT 第 7 节里的缺陷 #1–#4；之后的工作
-> （Guardian、时间旅行、空间实测的编排，缺陷 #5 的定位，最终版本上的全部重跑、汇总与出图）由内核作者接手完成。
+> （Guardian、时间旅行、空间实测的编排，缺陷 #5、#6 的定位，线程数与调频实验，最终版本上的全部重跑、汇总与出图）由内核作者接手完成。
 > 被测版本与每一节数据对应的内核版本记录在 `summary.json` 的 `rewind_version` / `section_versions` 里。
 
 ```
 bench/
 ├── README.md            本文件：方法学、机器、如何复现、summary.json 的 schema
 ├── REPORT.md            结论与分析（包括不利的结果）
-├── env.sh  sync.sh  build.sh  corpus.sh  fetch.sh  cleanup.sh     环境 / 同步 / 构建 / 语料 / 取回 / 清理
+├── env.sh  sync.sh  pin.sh  build.sh  corpus.sh  fetch.sh  cleanup.sh     环境 / 同步 / 钉住被测版本 / 构建 / 语料 / 取回 / 清理
+├── run-all.sh           在服务器上按固定顺序把全部评测跑一遍
+├── defects.sh           把复现脚本分别跑在修复前后的版本上，存档为缺陷的原始证据
 ├── harness/             编排脚本（Python 标准库；在服务器上运行，一条命令跑完一类评测）
-├── analysis/            汇总与出图（在本机运行：summarize.py、plots.py、theme.py）
+├── analysis/            汇总、出图、生成报告（在本机运行：summarize.py、plots.py、report.py）
 ├── demos/               终端演示的剧本与录制器（rec.py）
-├── results/             原始数据 raw/*.jsonl、汇总 summary.json、表格 tables/*.csv、演示录像 demos/*.cast
+├── results/             原始数据 raw/*.jsonl、汇总 summary.json、表格 tables/*.csv、演示录像 demos/*.cast、缺陷证据 defects/
 └── figures/             图表：<图名>.<light|dark>.<svg|png>，以及每张图的数据表 data/<图名>.csv
 crates/rewind-bench/     评测工具集（Rust，二进制名 rwbench）
 ```
@@ -55,9 +57,9 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 | 纯 FUSE 透传 | `passthru-tmpfs` | `passthru-nvme` |
 | RewindFS | `rewind-tmpfs`（store 在 tmpfs） | `rewind-nvme`（store 在 NVMe） |
 
-**对照组的公平性**：透传对照组与 RewindFS 使用同一个 fuser 版本、同样的线程数与同样的内核侧选项
-（`default_permissions`、writeback cache、readdirplus、parallel dirops、属性 / 目录项 TTL），
-两者只差“用户态做了什么”。透传层的实现方式与 libfuse 的 `passthrough_ll` 相同（每个 inode 一个 `O_PATH`
+**对照组的公平性**：透传对照组与 RewindFS 使用同一个 fuser 版本、同样的线程数、同样的内核侧选项
+（`default_permissions`、writeback cache、readdirplus、parallel dirops、属性 / 目录项 TTL）与同样的调度提示
+（M2.5 起两者都对自己的线程设置 `uclamp.min`，见 3.2），两者只差“用户态做了什么”。透传层的实现方式与 libfuse 的 `passthrough_ll` 相同（每个 inode 一个 `O_PATH`
 描述符，`open` 时经 `/proc/self/fd` 重新打开）。
 
 ## 3. 方法学
@@ -86,7 +88,7 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
   tmpfs 上的数据无法“变冷”（页缓存就是它的存储本身），所以内存组没有 `cold`。
 - **并发度**不超过 32 个线程（机器是共用的）。
 
-### 两个被排除的测量假象
+### 3.1 两个被排除的测量假象
 
 阶段一的第一轮对照组数据里，“写文本数据”在**原生 tmpfs** 上比“写随机数据”慢 32%（1508 vs 2227 MiB/s）
 ——可 tmpfs 根本不看内容。追查的结果是负载生成器自己的问题，与被测文件系统无关：
@@ -99,8 +101,20 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 2. **跨 NUMA 节点拷贝**。待写数据原先由另一个线程生成，内存页落在它所在的节点上。修正：数据由写它的
    线程自己生成（first-touch），并把该线程限制在当前节点的 CPU 上。
 
-两项修正都只作用于**负载生成器**。文件系统守护进程（透传与 RewindFS）不做任何特殊设置，
+两项修正都只作用于**负载生成器**。文件系统守护进程（透传与 RewindFS）不做任何 NUMA 方面的特殊设置，
 与真实使用时处在同样的默认环境里。阶段一的数据已用修正后的工具全部重测。
+
+### 3.2 一个不是假象的发现：守护进程跑在很低的频率上
+
+复核 M2.4 的性能数据时，同样是从“一个不合常理的数字”查起（单路冷读每个数据块的耗时是微基准的三倍），
+但这一次问题不在测量工具，而在被测对象所处的环境：服务器按负载调频（`schedutil`），内核把 FUSE 请求轮流
+派给守护进程的各个线程，每个线程的利用率都很低，所在的核心一直停在最低频附近。这是真实使用时也会遇到的
+情况，所以没有当作假象排除，而是在守护进程里修掉（M2.5：对自己的线程设置 `uclamp.min`），并且：
+
+- 透传对照组加上同样的设置（`rwbench passthru --boost`），保持两者只差“用户态做了什么”；
+- 用 `harness/threads.py` 把“线程数”与“调度提示”两个因素分开量，连同一组绑核对照，结果在 REPORT 第 3 节；
+- 全部评测在 M2.5 上重跑；M2.4 的性能原始记录留作对照（`results/defects/perf-m2.4.jsonl`，汇总在
+  `summary.json` 的 `previous_version` 里）。
 
 ## 4. 机器
 
@@ -125,13 +139,14 @@ RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本
 bash bench/sync.sh --stable          # 用已发布的内核快照重建服务器上的源码树，并叠加评测工具
 ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && bash bench/build.sh --core && bash bench/corpus.sh all'
 
-# 1) 在服务器上跑评测（每类一条命令；结果追加到 $EVAL/results/raw/<suite>.jsonl）
-ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && \
-    python3 bench/harness/selfcheck.py && \
-    python3 bench/harness/perf.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 5 --fresh && \
-    python3 bench/harness/perf.py --targets ext4-nvme,passthru-nvme,rewind-nvme --reps 5'
+# 1) 在服务器上跑评测：先自检评测工具本身，再按固定的顺序把全部评测跑一遍（约两个半小时，后台运行）
+ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && python3 bench/harness/selfcheck.py'
+ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && (nohup setsid bash bench/run-all.sh all > /dev/null 2>&1 < /dev/null &)'
+#    进度：$EVAL/logs/run-all.log；每一步的输出：$EVAL/logs/run-all-<步骤>.log；结果：$EVAL/results/raw/<suite>.jsonl
 
-# 1') 其余各类评测（同样每类一条命令）
+# 1') run-all.sh 里的每一步都可以单独运行（每类一条命令）
+#   python3 bench/harness/perf.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 5 --fresh               性能，内存组
+#   python3 bench/harness/perf.py --targets ext4-nvme,passthru-nvme,rewind-nvme --reps 5 --scale-threads 1,4,16   性能，磁盘组
 #   python3 bench/harness/correctness.py --seeds 12 --ops 2000 --undo-seeds 20 --fresh     差分测试 + 按进程撤销
 #   python3 bench/harness/crash.py --rounds 40 --gc-prob 0.5 --fresh                       kill -9 / 掉电（一半回合并发回收）
 #   python3 bench/harness/coretest.py --seeds 24 --ops 6000 --crash-rounds 200 --undo-rounds 40 --dir-seeds 6
@@ -139,7 +154,8 @@ ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh &&
 #   python3 bench/harness/timetravel.py --sizes 1000,10000,100000 --reps 3 --fresh         时间旅行与资源
 #   python3 bench/harness/space_offline.py && python3 bench/harness/space.py --fresh       空间（离线 + 挂载实测）
 #   python3 bench/harness/realworld.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 3 --fresh
-#   python3 bench/harness/threads.py --reps 3 --fresh                                      事件循环线程数与 CPU 调频（机器空闲时单独跑）
+#   python3 bench/harness/threads.py --reps 3 --fresh                                      线程数 × 调度提示（机器空闲时单独跑）
+#   bash bench/defects.sh stale-read <旧版本 rewind> <新版本 rewind>                         缺陷的修复前后对照（见脚本开头的说明）
 #   bash bench/demos/make.sh $REWIND <工作目录> $EVAL/results/demos                         四段终端演示
 
 # 2) 取回、汇总、出图、生成报告（本机）
@@ -200,10 +216,11 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
   "guardian":    { "detect": {"forms": [{form, what, trials, detected, files_overwritten_before_denial, ms_to_denial, alert_scope, files_lost_after_recovery}], …},
                    "benign": {"workloads": [{workload, what, ops, false_alarm, mass_delete_hints}], "false_alarms": […]},
                    "cost":   {"seqwrite_mib_per_sec": {off, freeze, freeze_over_off}, …} },
-  "threads":     { "cpufreq": {governors, min_mhz, max_mhz, …}, "order": ["w1", "w2", …, "w8@2cpu"],       // 事件循环线程数实验
-                   "rewind" | "passthru": {<配置>: {workers, pinned_cpus, seqread_1 | randread_1 | seqread_par | randread_par | seqwrite_1 | seqwrite_par:
-                                                    {value: {median, q1, q3, …}, unit, freq_mhz, daemon_cpu_secs, handler_read_mean_us}}},
-                   "findings": {"rewind": {best_single_stream_config, seqread_1: {default, at_best_single, ratio}, …, pinned_control: {…}}} },
+  "threads":     { "cpufreq": {governors, min_mhz, max_mhz, …}, "order": ["b1", …, "b16", "p1", …, "p16", "p8@2cpu"],   // 线程数 × 调度提示：bN = 提示开，pN = 提示关
+                   "rewind" | "passthru": {<配置>: {workers, boost, pinned_cpus, seqread_1 | randread_1 | randwrite_1 | seqread_par | randread_par | seqwrite_1 | seqwrite_par:
+                                                    {value: {median, q1, q3, …}, unit, freq_mhz, daemon_cpu_secs, handler_read_mean_us | handler_fsync_mean_us}}},
+                   "findings": {"rewind": {hint: {<操作>: {off, on, ratio}}, freq_mhz_single_read: {off, on}, plain_best_single_stream, boosted_best_single_stream, pinned_control}} },
+  "previous_version": { "version", "metrics": [{id, labels, unit, before, after, ratio}] },   // 同一批性能指标在上一个版本（M2.4）上的中位数，与当前版本配对
   "micro":       { "rows": […] },         // 内核库的单线程微基准
   "headline":    { <键>: {"value", "unit", "source"} }   // 给幻灯片 / 视频用的少数几个数，每个带出处
 }
@@ -230,7 +247,7 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 | `perf-meta-tmpfs` / `perf-meta-nvme` | 元数据操作（相对原生的百分比） |
 | `perf-scale-tmpfs` / `perf-scale-nvme` | 并发伸缩（1 → 32 线程） |
 | `perf-overview-tmpfs` / `perf-overview-nvme` | 开销分解：FUSE 机制 vs RewindFS 自己的工作 |
-| `threads-tradeoff` | 事件循环线程数的取舍：单路顺序读、8 路随机读、工作线程所在核心的频率 |
+| `threads-tradeoff` | 调度提示开 / 关 × 事件循环线程数：工作线程所在核心的频率、单路顺序读、8 路随机读 |
 | `realworld-overview` | 真实工具负载：相对原生的耗时倍数 |
 | `space-methods` | 同一批数据的多个版本要存多少：FastCDC 对比定长分块与文件级去重 |
 | `space-growth` | 挂载后实测：一版接一版写进去，逻辑大小与实际占用 |
