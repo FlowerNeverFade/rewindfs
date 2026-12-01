@@ -1,0 +1,28 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      PKGS: -p rewind-core -p rewind-fuse -p rewind-wasm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FUSE
+        run: sudo apt-get update && sudo apt-get install -y fuse3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Format
+        run: cargo fmt $PKGS --check
+      - name: Clippy
+        run: cargo clippy $PKGS --all-targets -- -D warnings
+      - name: Kernel tests (model-based, fault injection, API scenarios)
+        run: cargo test -p rewind-core
+      - name: Build the daemon / CLI
+        run: cargo build --release -p rewind-fuse
+      - name: Build the WebAssembly kernel
+        run: cargo build -p rewind-wasm --target wasm32-unknown-unknown --profile wasm
+      - name: Smoke test on a real FUSE mount
+        run: bash scripts/smoke.sh target/release/rewind /tmp/rewindfs-smoke

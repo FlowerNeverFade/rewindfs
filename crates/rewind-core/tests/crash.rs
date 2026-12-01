@@ -26,7 +26,7 @@ fn power_loss_at_any_write_recovers_a_consistent_prefix() {
         let mut h = Harness::new(Fs::open(faulty.clone(), small_chunk_opts(), T0).unwrap(), seed);
 
         let mut synced = 0;
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if h.try_step(None).is_err() || faulty.is_crashed() {
                 break;
             }
@@ -80,7 +80,8 @@ fn power_loss_at_any_write_recovers_a_consistent_prefix() {
         let fs3 = Fs::open(disk, small_chunk_opts(), T0).unwrap();
         assert_tree_eq(&dump(&fs3, None), &model, &format!("{what}: second reopen"));
     }
-    assert!(checked >= 150, "only {checked} crash points were exercised");
+    eprintln!("power-loss test: {checked} crash points exercised");
+    assert!(checked >= 235, "only {checked} crash points were exercised");
 }
 
 /// 日志尾部的各种损坏：截断在任意字节处、最后一条记录被改坏。
