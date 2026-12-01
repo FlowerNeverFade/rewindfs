@@ -30,6 +30,7 @@ pub fn getpid() -> u32 {
 }
 
 /// 本地时区相对 UTC 的偏移（秒）。
+#[allow(deprecated)] // libc 对 musl 的 time_t 标了“将来改为 64 位”的提示；x86-64 上它本来就是 64 位
 pub fn tz_offset_secs() -> i32 {
     let t = (now_ns() / 1_000_000_000) as libc::time_t;
     // SAFETY: tm 是在栈上清零的普通结构体，localtime_r 只会写它。
@@ -43,6 +44,7 @@ pub fn tz_offset_secs() -> i32 {
 }
 
 /// 把秒级时间戳格式化成本地时间 `YYYY-MM-DD HH:MM:SS`。
+#[allow(deprecated)]
 pub fn fmt_local(secs: i64, with_date: bool) -> String {
     let t = secs as libc::time_t;
     // SAFETY: 同 tz_offset_secs。

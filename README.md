@@ -104,6 +104,8 @@ rewind status                                   # 容量、去重率、压缩率
 rewind umount ~/work
 ```
 
+不想装 Rust 也可以：`bash scripts/release.sh` 会构建一个静态链接（musl）的 `rewind`，约 2.4 MB，拷到任何装有 fuse3 的 x86-64 Linux 上就能运行。
+
 常用命令（`rewind help` 有完整清单，时刻可以写成 `5m`、`@1042`、`16:30`、`2026-12-01T16:00:00` 或标签名）：
 
 ```text
@@ -140,7 +142,7 @@ rewind gc --keep 7d                                        只保留最近一段
 ## 测试
 
 ```bash
-cargo test -p rewind-core            # 内核：50 项，约 10 秒
+cargo test -p rewind-core            # 内核：57 项，约 10 秒
 bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（36 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
