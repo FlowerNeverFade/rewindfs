@@ -37,52 +37,67 @@ Cargo.toml  data  docs  README.md  src
 $ rewind restore project --at demo-start
   + /project/
   + /project/Cargo.toml  66 B
-  + /project/data/orders.csv  93.6 KiB
+  + /project/README.md  100 B
   …
-✔ restored project to @23: 6 file(s), 4 dir(s), 94.1 KiB — as transaction @34 (no data was copied)
+✔ restored project to @24: 7 file(s), 4 dir(s), 76.3 KiB — as transaction @36 (no data was copied)
 ```
 
-**② AI Agent 改坏了项目：只撤销它做的，人的修改保留**
+**② 自动化脚本改坏了项目：只撤销它做的，人的修改保留**
 
 ```console
-$ rewind run --name agent -- ./cleanup-agent.sh        # 把一条命令当作“可撤销的会话”来运行
-rewind: session «agent» finished at @40: 6 operation(s)
+$ rewind run --name agent -- cleanup-agent.sh          # 把一条命令当作“可撤销的会话”来运行
+rewind: session «agent» finished at @42: 6 operation(s)
 $ echo "- [ ] check what the agent did" >> notes/todo.md   # 人同时也在干活
 $ rewind log -n 7
-    @35 21:27:04  bash[2034767]  write    /project/src/main.rs  129 B → 28 B  +28 B new  shared 0%  H=3.90
-    @36 21:27:04  rm[2034768]    unlink   /project/docs/design.md  83 B
-    @37 21:27:04  rm[2034768]    rmdir    /project/docs
-    @38 21:27:04  mv[2034769]    rename   /project/README.md  → /project/README.bak
-    @39 21:27:04  bash[2034767]  create   /project/scratch.tmp
-    @40 21:27:04  bash[2034767]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
-    @41 21:27:04  bash[2034751]  write    /notes/todo.md  74 B → 105 B  +105 B new  shared 0%  H=3.68
+    @37 00:23:09  bash[3159915]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
+    @38 00:23:09  rm[3159917]    unlink   /project/docs/design.md  59 B
+    @39 00:23:09  rm[3159917]    rmdir    /project/docs
+    @40 00:23:09  mv[3159918]    rename   /project/README.md  → /project/README.bak
+    @41 00:23:09  bash[3159915]  create   /project/scratch.tmp
+    @42 00:23:09  bash[3159915]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
+    @43 00:23:09  bash[3159785]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
 $ rewind undo --actor agent
-  ~ /project/src/main.rs  28 B → 129 B
+  ~ /project/src/main.rs  28 B → 119 B
   - /project/scratch.tmp  4 B
   → /project/README.bak → /project/README.md  100 B
   + /project/docs/
-  + /project/docs/design.md  83 B
-✔ undid 6 operation(s): 5 change(s) reverted as transaction @42
-$ cat notes/todo.md                                    # 人写的那一行还在
+  + /project/docs/design.md  59 B
+✔ undid 6 operation(s): 5 change(s) reverted as transaction @44
+$ tail -1 notes/todo.md                                # 人写的那一行还在
 - [ ] check what the agent did
 ```
 
 **③ 批量高熵改写被熔断，一键回滚，丢失文件 0**
 
 ```console
-$ rewind run --name bulk-job -- ./overwrite-everything.sh
-bash: line 1: project/Cargo.toml: Read-only file system
+$ rewind run --name bulk-job -- overwrite-everything.sh
 write refused after 5 file(s): Read-only file system
 $ rewind guard status
-  ⚠ alert #1  2026-12-01 21:27:04  actor 12  score 15.0  5 file(s)  ops @43..@47  [ACTIVE]
+  ⚠ alert #1  2026-12-02 00:23:10  actor 11  score 15.0  5 file(s)  ops @45..@49  [ACTIVE]
       · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
       · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
       · 10 秒窗口内评分 15.0，超过阈值 8.0
 $ rewind guard rollback 1
-✔ undid 5 operation(s): 5 change(s) reverted as transaction @48
+✔ undid 5 operation(s): 5 change(s) reverted as transaction @50
 $ head -1 project/README.md
 # acme-ledger
 ```
+
+把同样的事拆给许多进程、每个进程只改一个文件，也躲不过去 —— 证据沿进程树逐层向外累计：
+
+```console
+$ setsid -w one-process-per-file.sh                    # 每个文件一个新进程
+write refused after 5 file(s): Read-only file system
+$ rewind guard status | grep -A 3 ACTIVE
+  ⚠ alert #2  2026-12-02 00:23:10  actor 25  score 15.0  5 file(s)  ops @51..@55  [ACTIVE]
+      · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
+      · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
+      · 10 秒窗口内评分 15.0，超过阈值 8.0
+$ rewind guard rollback 2
+✔ undid 5 operation(s): 5 change(s) reverted as transaction @56
+```
+
+以上输出取自 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)，由 [`scripts/demo.sh`](scripts/demo.sh) 在真实挂载点上生成，可以自己重跑。
 
 不想装任何东西也能体验：用浏览器打开 [`web/dist/index.html`](web/dist/index.html)（单文件、可离线）。
 页面里跑的不是动画，而是**同一份 Rust 内核编译成的 WebAssembly**。
@@ -180,7 +195,7 @@ web/                   展示网页 / 实时仪表盘（同一套前端，三种
 bench/                 评测脚本、原始数据、图表、终端演示录制
 docs/                  设计规格、品牌规范、演示记录
 assets/                品牌资产与原理图
-scripts/               冒烟测试、真实负载、性能探针、一键检查
+scripts/               三个场景的可复现演示、冒烟测试、真实负载、压力测试、性能探针、一键检查
 ```
 
 ## 相关工作与致谢
