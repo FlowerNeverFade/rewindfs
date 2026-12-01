@@ -1,0 +1,6 @@
+﻿workload,native_secs,passthru_secs,rewind_secs,passthru_over_native,rewind_over_native
+untar,9.204,44.84,57.65,4.872,6.264
+git,9.52,16.13,17.17,1.694,1.804
+cargo,1.985,2.29,2.13,1.154,1.073
+sqlite,3.246,14.01,22.42,4.316,6.907
+cp,1.016,4.405,5.296,4.336,5.213

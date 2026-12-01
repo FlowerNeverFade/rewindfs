@@ -189,8 +189,12 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 ```
 
 服务器上只使用评测会话自己的两个目录：内存盘 `/dev/shm/rewindfs-oscourse/eval/` 与 NVMe 上的
-`/data3/user/rewindfs-eval/`；`CARGO_HOME` 与 `CARGO_TARGET_DIR` 都指到前者里面，不向共享的
+`/data3/$USER/rewindfs-eval/`；`CARGO_HOME` 与 `CARGO_TARGET_DIR` 都指到前者里面，不向共享的
 工具链目录写任何东西。所有测试负载只在这两个目录下自己生成的测试文件上读写。
+
+`results/` 里的原始记录是各次运行直接写出的文件，没有编辑过；唯一的例外是路径与 `ls -l` 输出里的服务器账号名，
+入库前统一替换成了 `user`（磁盘组的工作目录因此显示为 `/data3/user/rewindfs-eval/…`）。替换前后由同一份脚本算出的
+`summary.json` 逐项相同。
 
 ## 6. `summary.json` 的 schema（`rewindfs-bench-summary/1`）
 

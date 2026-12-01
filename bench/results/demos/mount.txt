@@ -1,0 +1,35 @@
+
+rewind:~$ # 把一个普通目录挂载成带时间机器的文件系统
+rewind:~$ rewind mount store work
+RewindFS mounted at /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/work
+  store      /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/store
+  dashboard  http://127.0.0.1:41711/?token=8469334cda676d6ad6bef034e6efcf92
+  history    ls /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/work/.rewind/at/5m/
+  unmount    rewind umount /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/work
+rewind:~$ cd work
+rewind:~/work$ echo "first draft" > notes.txt
+rewind:~/work$ rewind tag first-draft
+tagged @3 as first-draft   (browse it at .rewind/at/first-draft/)
+rewind:~/work$ echo "second thoughts" >> notes.txt
+rewind:~/work$ echo "final version" > notes.txt
+rewind:~/work$ # 每次保存都是一个版本
+rewind:~/work$ rewind versions notes.txt
+/notes.txt  inode 2 · file
+  ○      @1 2026-12-02 03:28:05  bash[656470]          create          0 B
+  ○      @2 2026-12-02 03:28:05  bash[656470]          write          12 B  +12 B new  H=3.10
+  ○      @4 2026-12-02 03:28:09  bash[656470]          write          28 B  +28 B new  H=3.52
+  ●      @5 2026-12-02 03:28:12  bash[656470]          write          14 B  +14 B new  H=3.52
+rewind:~/work$ # 过去就在 .rewind/at/ 下面，用普通的 cat 就能看
+rewind:~/work$ cat .rewind/at/first-draft/notes.txt
+first draft
+rewind:~/work$ rewind status
+RewindFS 0.1.0   mounted at /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/work
+  store       /dev/shm/rewindfs-oscourse/eval/work/demos-rec/m/store
+  head        @5   history from @0
+  contents    1 files · 1 dirs · 6 versions · 3 actors
+  logical     14 B live · 54 B across all versions
+  stored      54 B unique → 192 B on disk  (3 chunks, journal 754 B)
+  savings     dedup 1.00× · compression 0.28× · overall 0.28×
+  chunking    FastCDC 4.00 KiB / 16.0 KiB / 64.0 KiB · lz4 · BLAKE3
+  guardian    mode freeze · 0 active alert(s), 0 frozen job(s)
+rewind:~/work$ 

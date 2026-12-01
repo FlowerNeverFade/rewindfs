@@ -1,0 +1,26 @@
+
+rewind:~/mnt$ # 本想删临时文件，多敲了一个空格
+rewind:~/mnt$ ls project
+Cargo.toml  README.md  data  docs  src
+rewind:~/mnt$ rm -rf project/ *.tmp
+rewind:~/mnt$ ls project
+ls: cannot access 'project': No such file or directory
+rewind:~/mnt$ # 过去还在：用普通的 ls 就能看到删除之前的样子
+rewind:~/mnt$ ls .rewind/at/demo-start/project/
+Cargo.toml  README.md  data  docs  src
+rewind:~/mnt$ rewind restore project --at demo-start
+  + /project/
+  + /project/Cargo.toml  66 B
+  + /project/README.md  100 B
+  + /project/data/
+  + /project/data/orders.csv  75.8 KiB
+  + /project/docs/
+  + /project/docs/design.md  59 B
+  + /project/src/
+  + /project/src/config.rs  118 B
+  + /project/src/lib.rs  64 B
+  + /project/src/main.rs  119 B
+✔ restored project to @24: 7 file(s), 4 dir(s), 76.3 KiB — as transaction @36 (no data was copied)
+rewind:~/mnt$ ls project
+Cargo.toml  README.md  data  docs  src
+rewind:~/mnt$ 

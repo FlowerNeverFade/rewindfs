@@ -1,0 +1,21 @@
+
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest$ # 录制器自检：真实 bash，真实输出
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ ls -la
+total 4
+drwxrwxr-x 3 user user 80 Dec  1 18:49 .
+drwxrwxr-x 3 user user 60 Dec  1 18:49 ..
+drwxrwxr-x 2 user user 60 Dec  1 18:49 src
+-rw-rw-r-- 1 user user 19 Dec  1 18:49 说明.txt
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ cat src/main.rs
+fn main() {
+    println!("hello");
+}
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ cat 说明.txt
+溯时文件系统
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ for i in 1 2 3; do echo "step $i"; sleep 0 .4; done
+step 1
+step 2
+step 3
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ grep -n println src/main.rs
+2:    println!("hello");
+rewind:/dev/shm/rewindfs-oscourse/eval/work/rectest/proj$ 

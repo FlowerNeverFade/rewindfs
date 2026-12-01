@@ -565,7 +565,7 @@ rewind dashboard                              # 打印仪表盘地址
   └── video/                    video 会话专用（如需）
   ```
 
-  需要真实磁盘（NVMe）做对比时用 `/data3/user/rewindfs-eval/`（bench 专用，≤ 30 GB）。
+  需要真实磁盘（NVMe）做对比时用 `/data3/$USER/rewindfs-eval/`（bench 专用，≤ 30 GB）。
 - 各会话构建时必须把 `CARGO_TARGET_DIR` 指到自己的子目录（`env.sh` 默认指向主会话的 `target/`）。
 - 需要一个真实的挂载来取终端输出、联调仪表盘或录屏时，用主会话提供的 `scripts/live-demo.sh`
   （`up <名字> [端口]` / `sh <名字> '<命令>'` / `down <名字>`）：它只使用 `/dev/shm/rewindfs-oscourse/<名字>/live/`，

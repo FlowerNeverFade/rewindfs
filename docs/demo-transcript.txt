@@ -1,6 +1,6 @@
 # RewindFS 演示记录：三个核心场景在真实挂载点上的终端输出
 #
-# 由 scripts/demo.sh 生成（M2.3，git 0e3c27f，2026-12-02），未做任何修改。
+# 由 scripts/demo.sh 生成（M2.5，git 5679424，2026-12-02），未做任何修改。
 # 重新生成：bash scripts/demo.sh <rewind 可执行文件> <工作目录> > docs/demo-transcript.txt
 # “Agent”与“批量改写程序”是几行 shell 写的演示脚本（内容见 scripts/demo.sh），只动挂载点里的示例工程。
 
@@ -8,21 +8,21 @@ $ ls
 notes
 project
 $ rewind status
-RewindFS 0.1.0   mounted at /dev/shm/rewindfs-oscourse/demo-m23/mnt
-  store       /dev/shm/rewindfs-oscourse/demo-m23/store
+RewindFS 0.1.0   mounted at /dev/shm/rewindfs-oscourse/demo-m25/mnt
+  store       /dev/shm/rewindfs-oscourse/demo-m25/store
   head        @24   history from @0
   contents    8 files · 6 dirs · 37 versions · 5 actors
   logical     76.3 KiB live · 76.6 KiB across all versions
-  stored      76.6 KiB unique → 43.0 KiB on disk  (13 chunks, journal 3.07 KiB)
+  stored      76.6 KiB unique → 43.0 KiB on disk  (13 chunks, journal 3.00 KiB)
   savings     dedup 1.00× · compression 1.78× · overall 1.78×
   chunking    FastCDC 4.00 KiB / 16.0 KiB / 64.0 KiB · lz4 · BLAKE3
   guardian    mode freeze · 0 active alert(s), 0 frozen job(s)
 $ rewind versions project/src/main.rs
 /project/src/main.rs  inode 9 · file
-  ○     @10 2026-12-02 00:23:08  bash[3159785]         create          0 B
-  ○     @11 2026-12-02 00:23:08  bash[3159785]         write         107 B  +107 B new  H=4.39
-  ○     @22 2026-12-02 00:23:08  bash[3159785]         write         112 B  +112 B new  H=4.48
-  ●     @23 2026-12-02 00:23:08  bash[3159785]         write         119 B  +119 B new  H=4.58
+  ○     @10 2026-12-02 05:24:52  bash[1070634]         create          0 B
+  ○     @11 2026-12-02 05:24:52  bash[1070634]         write         107 B  +107 B new  H=4.39
+  ○     @22 2026-12-02 05:24:52  bash[1070634]         write         112 B  +112 B new  H=4.48
+  ●     @23 2026-12-02 05:24:52  bash[1070634]         write         119 B  +119 B new  H=4.58
 
 ### 场景一：手滑删光，倒带回来
 
@@ -31,9 +31,9 @@ $ ls
 notes
 $ ls .rewind/at/demo-start/project/
 Cargo.toml
+README.md
 data
 docs
-README.md
 src
 $ rewind restore project --at demo-start
   + /project/
@@ -50,9 +50,9 @@ $ rewind restore project --at demo-start
 ✔ restored project to @24: 7 file(s), 4 dir(s), 76.3 KiB — as transaction @36 (no data was copied)
 $ ls project
 Cargo.toml
+README.md
 data
 docs
-README.md
 src
 
 ### 场景二：自动化脚本改坏了项目 —— 只撤销它做的，人的修改保留
@@ -68,13 +68,13 @@ rewind: session «agent» finished at @42: 6 operation(s)
 rewind: to take all of it back:  rewind undo --actor id:7
 $ echo "- [ ] check what the agent did" >> notes/todo.md
 $ rewind log -n 7
-    @37 00:23:09  bash[3159915]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
-    @38 00:23:09  rm[3159917]    unlink   /project/docs/design.md  59 B
-    @39 00:23:09  rm[3159917]    rmdir    /project/docs  
-    @40 00:23:09  mv[3159918]    rename   /project/README.md  → /project/README.bak
-    @41 00:23:09  bash[3159915]  create   /project/scratch.tmp  
-    @42 00:23:09  bash[3159915]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
-    @43 00:23:09  bash[3159785]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
+    @37 05:24:53  bash[1070755]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
+    @38 05:24:53  rm[1070756]    unlink   /project/docs/design.md  59 B
+    @39 05:24:53  rm[1070756]    rmdir    /project/docs  
+    @40 05:24:53  mv[1070757]    rename   /project/README.md  → /project/README.bak
+    @41 05:24:53  bash[1070755]  create   /project/scratch.tmp  
+    @42 05:24:53  bash[1070755]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
+    @43 05:24:53  bash[1070634]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
 $ rewind undo --actor agent
   ~ /project/src/main.rs  28 B → 119 B
   - /project/scratch.tmp  4 B
@@ -86,9 +86,9 @@ $ tail -1 notes/todo.md
 - [ ] check what the agent did
 $ ls project
 Cargo.toml
+README.md
 data
 docs
-README.md
 src
 
 ### 场景三：批量高熵改写被熔断，一键回滚，丢失文件 0
@@ -107,7 +107,7 @@ $ rewind guard status
 guardian mode: freeze
   window 10 s · threshold 8 · min files 5 · entropy high ≥ 7.2 · mass-delete hint at 200
 
-  ⚠ alert #1  2026-12-02 00:23:10  actor 11  score 15.0  5 file(s)  ops @45..@49  [ACTIVE]
+  ⚠ alert #1  2026-12-02 05:24:54  actor 11  score 15.0  5 file(s)  ops @45..@49  [ACTIVE]
       · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
       · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
       · 10 秒窗口内评分 15.0，超过阈值 8.0
@@ -133,7 +133,7 @@ $ head -1 project/README.md
 $ setsid -w one-process-per-file.sh
 write refused after 5 file(s): Read-only file system
 $ rewind guard status | grep -A 3 ACTIVE
-  ⚠ alert #2  2026-12-02 00:23:10  actor 25  score 15.0  5 file(s)  ops @51..@55  [ACTIVE]
+  ⚠ alert #2  2026-12-02 05:24:54  actor 25  score 15.0  5 file(s)  ops @51..@55  [ACTIVE]
       · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
       · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
       · 10 秒窗口内评分 15.0，超过阈值 8.0
@@ -151,49 +151,49 @@ the job stays frozen; `rewind guard release` lets it write again
 
 $ rewind actors
   id process                                ops     written  command
-   1 rewind[3159792]                          5 ops    76.3 KiB  rewind (command line / dashboard) «rewind»
-   2 session-250410.scope                     0 ops         0 B  /user.slice/user-1010.slice/session-250410.scope
-   3   bash[3159784]                          0 ops         0 B  bash -c cd /dev/shm/rewindfs-oscourse/src && bash scripts/d…
-   4     bash[3159785]                       19 ops    76.6 KiB  bash scripts/demo.sh /dev/shm/rewindfs-oscourse/stable/bin/…
-   5       mkdir[3159812]                     5 ops         0 B  mkdir -p project src project/docs project/data notes
-   6       rm[3159897]                       11 ops         0 B  rm -rf project
-   7       rewind[3159911]                    0 ops         0 B  rewind run --name agent -- cleanup-agent.sh «agent»
-   8         bash[3159915]                    3 ops        32 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/cleanup-agent.…
-   9           rm[3159917]                    2 ops         0 B  rm -rf project/docs
-  10           mv[3159918]                    1 ops         0 B  mv project/README.md project/README.bak
-  11       rewind[3159935]                    0 ops         0 B  rewind run --name bulk-job -- overwrite-everything.sh «bulk-job»
-  12         bash[3159938]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  13           bash[3159939]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  14             head[3159940]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
-  15           bash[3159941]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  16             head[3159942]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
-  17           bash[3159943]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  18             head[3159944]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
-  19           bash[3159945]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  20             head[3159946]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
-  21           bash[3159947]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  22             head[3159948]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
-  23           bash[3159949]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  24             bash[3159950]                0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/overwrite-ever…
-  25       bash[3159967]                      0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  26         bash[3159968]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  27           bash[3159969]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/dat… ❄ FROZEN
-  28             head[3159970]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
-  29         bash[3159971]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  30           bash[3159972]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
-  31             head[3159973]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
-  32         bash[3159974]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  33           bash[3159975]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
-  34             head[3159976]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
-  35         bash[3159977]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  36           bash[3159978]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
-  37             head[3159979]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
-  38         bash[3159980]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  39           bash[3159981]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/REA… ❄ FROZEN
-  40             head[3159982]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
-  41         bash[3159983]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m23/bin/one-process-pe… ❄ FROZEN
-  42           bash[3159984]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/Car… ❄ FROZEN
-  43             bash[3159985]                0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/Car… ❄ FROZEN
+   1 rewind[1070641]                          5 ops    76.3 KiB  rewind (command line / dashboard) «rewind»
+   2 session-255108.scope                     0 ops         0 B  /user.slice/user-1010.slice/session-255108.scope
+   3   bash[888786]                           0 ops         0 B  bash /dev/shm/rewindfs-oscourse/eval/run-post.sh
+   4     bash[1070634]                       19 ops    76.6 KiB  bash /dev/shm/rewindfs-oscourse/src/scripts/demo.sh /dev/sh…
+   5       mkdir[1070660]                     5 ops         0 B  mkdir -p project src project/docs project/data notes
+   6       rm[1070746]                       11 ops         0 B  rm -rf project
+   7       rewind[1070752]                    0 ops         0 B  rewind run --name agent -- cleanup-agent.sh «agent»
+   8         bash[1070755]                    3 ops        32 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/cleanup-agent.…
+   9           rm[1070756]                    2 ops         0 B  rm -rf project/docs
+  10           mv[1070757]                    1 ops         0 B  mv project/README.md project/README.bak
+  11       rewind[1070774]                    0 ops         0 B  rewind run --name bulk-job -- overwrite-everything.sh «bulk-job»
+  12         bash[1070777]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  13           bash[1070778]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  14             head[1070779]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
+  15           bash[1070780]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  16             head[1070781]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
+  17           bash[1070782]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  18             head[1070783]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
+  19           bash[1070784]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  20             head[1070785]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
+  21           bash[1070786]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  22             head[1070787]                1 ops    4.00 KiB  head -c 4096 /dev/urandom
+  23           bash[1070788]                  0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  24             bash[1070789]                0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/overwrite-ever…
+  25       bash[1070807]                      0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  26         bash[1070808]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  27           bash[1070809]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/dat… ❄ FROZEN
+  28             head[1070810]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
+  29         bash[1070811]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  30           bash[1070812]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
+  31             head[1070813]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
+  32         bash[1070814]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  33           bash[1070815]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
+  34             head[1070816]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
+  35         bash[1070817]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  36           bash[1070818]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/src… ❄ FROZEN
+  37             head[1070820]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
+  38         bash[1070821]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  39           bash[1070822]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/REA… ❄ FROZEN
+  40             head[1070823]                1 ops    4.00 KiB  head -c 4096 /dev/urandom ❄ FROZEN
+  41         bash[1070824]                    0 ops         0 B  bash /dev/shm/rewindfs-oscourse/demo-m25/bin/one-process-pe… ❄ FROZEN
+  42           bash[1070825]                  0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/Car… ❄ FROZEN
+  43             bash[1070826]                0 ops         0 B  bash -c head -c 4096 /dev/urandom > "$1" worker project/Car… ❄ FROZEN
 $ rewind fsck --quick
 checked 15 inode(s), 108 version(s), 0 chunk(s)
 ✔ no problems found

@@ -1,0 +1,19 @@
+﻿op,kind,ops_per_sec,native_ops_per_sec,pct_of_native
+创建 4 KiB 文件,passthru,7707.0,114600.0,6.73
+创建 4 KiB 文件,rewind,6387.0,114600.0,5.57
+读 4 KiB 文件,passthru,32180.0,163200.0,19.72
+读 4 KiB 文件,rewind,36750.0,163200.0,22.52
+创建空文件,passthru,10170.0,161900.0,6.28
+创建空文件,rewind,13250.0,161900.0,8.18
+stat,passthru,360900.0,387700.0,93.09
+stat,rewind,360500.0,387700.0,92.98
+readdir（每个目录项）,passthru,1038000.0,3727000.0,27.85
+readdir（每个目录项）,rewind,1706000.0,3727000.0,45.77
+rename,passthru,7976.0,85540.0,9.32
+rename,rewind,7724.0,85540.0,9.03
+unlink,passthru,26400.0,198100.0,13.33
+unlink,rewind,24230.0,198100.0,12.23
+mkdir,passthru,9923.0,210900.0,4.71
+mkdir,rewind,22200.0,210900.0,10.53
+rmdir,passthru,33670.0,284000.0,11.86
+rmdir,rewind,33970.0,284000.0,11.96

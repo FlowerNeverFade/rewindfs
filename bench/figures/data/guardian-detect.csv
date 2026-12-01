@@ -1,0 +1,14 @@
+﻿form,description,trials,detected,files_median,files_min,files_max,ms_to_denial_median,alert_scope,files_lost_after_recovery
+inplace,原地整体覆写，一个进程，不限速,5,5,5.0,5.0,5.0,2.0,job,0
+inplace+rename,原地整体覆写后改名,5,5,4.0,4.0,4.0,2.0,job,0
+replace,写出新文件、删除原文件,5,5,5.0,5.0,5.0,3.0,job,0
+truncate-first,先 truncate 清空、再写入（两次提交）,5,5,5.0,5.0,5.0,2.0,job,0
+via-mmap,经由共享内存映射写入,5,5,5.0,5.0,5.0,3.0,job,0
+children-4,一个进程派生 4 个子进程分摊,5,5,5.0,5.0,5.0,1.0,job,0
+separate-8,8 个互不相干的进程同时进行,5,5,5.0,5.0,5.0,1.0,enclosing-job,0
+per-file-process,每个文件一个新进程,5,5,5.0,5.0,5.0,18.0,enclosing-job,0
+detached-process,每个文件一个脱离了进程树的进程,5,5,5.0,5.0,5.0,1074.0,login-session,0
+partial-head-25%,只覆写每个文件开头的 25%,5,5,5.0,5.0,6.0,2.0,job,0
+partial-mid-5%,只覆写每个文件中间的 5%,5,5,12.0,10.0,20.0,5.0,job,0
+paced-1-per-s,每秒 1 个文件,5,5,5.0,5.0,5.0,5000.0,job,0
+paced-1-per-10s,每 10 秒 1 个文件（比检测窗口还慢）,2,0,8.0,8.0,8.0,,,0

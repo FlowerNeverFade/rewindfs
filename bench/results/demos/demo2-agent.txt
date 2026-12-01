@@ -1,0 +1,36 @@
+
+rewind:~/mnt$ # 一个自动化脚本来“整理”项目；人同时也在改自己的文件
+rewind:~/mnt$ rewind run --name agent -- cleanup-agent.sh
+rewind: session «agent» (actor id:8) started at @24
+rewind: session «agent» finished at @30: 6 operation(s)
+  ~ /project/src/main.rs  28 B → 119 B
+  - /project/scratch.tmp  4 B
+  → /project/README.bak → /project/README.md  100 B
+  + /project/docs/
+  + /project/docs/design.md  59 B
+rewind: to take all of it back:  rewind undo --actor id:8
+rewind:~/mnt$ echo "- [ ] check what the agent did" >> notes/todo.md
+rewind:~/mnt$ ls project
+Cargo.toml  README.bak  data  scratch.tmp  src
+rewind:~/mnt$ # 每个操作都记在发起它的进程名下
+rewind:~/mnt$ rewind log -n 7
+    @25 03:28:49  bash[665378]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
+    @26 03:28:49  rm[665379]    unlink   /project/docs/design.md  59 B
+    @27 03:28:49  rm[665379]    rmdir    /project/docs  
+    @28 03:28:49  mv[665380]    rename   /project/README.md  → /project/README.bak
+    @29 03:28:49  bash[665378]  create   /project/scratch.tmp  
+    @30 03:28:49  bash[665378]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
+    @31 03:28:52  bash[664069]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
+rewind:~/mnt$ # 只撤销那个脚本做的事
+rewind:~/mnt$ rewind undo --actor agent
+  ~ /project/src/main.rs  28 B → 119 B
+  - /project/scratch.tmp  4 B
+  → /project/README.bak → /project/README.md  100 B
+  + /project/docs/
+  + /project/docs/design.md  59 B
+✔ undid 6 operation(s): 5 change(s) reverted as transaction @32
+rewind:~/mnt$ ls project
+Cargo.toml  README.md  data  docs  src
+rewind:~/mnt$ tail -1 notes/todo.md
+- [ ] check what the agent did
+rewind:~/mnt$ 

@@ -1,0 +1,13 @@
+﻿workload,description,ops,false_alarm,mass_delete_hints,error
+untar,解包内核源码树（8 万个文件）、打包、find、rm -rf,343032,False,1,
+git,git：建库、两次提交、来回 checkout、repack,82249,False,1,
+cargo,cargo build（48 个模块的工程）,1489,False,1,
+sqlite,sqlite：两种日志模式下的批量事务,1471,False,0,
+cp,cp -a、grep、rm -rf（9 千个文件）,57975,False,1,
+gzip,gzip -r：逐个压缩并删除原文件，再全部解压,100593,False,1,
+sed,sed -i：9 千个文件的批量原地替换,49587,False,0,
+targz,tar czf：反复覆盖同一个压缩包,23194,False,0,
+tempfiles,写出 2000 个随机内容的临时文件，再删除,10012,False,1,
+prealloc-fill,先预分配、再填入高熵数据（下载工具的做法）,74,False,0,
+log-rotate,清空 60 个日志文件后继续追加,242,False,0,
+regen-binaries,原地重新生成 24 个无格式的高熵文件，连做 2 轮,58,True,0,

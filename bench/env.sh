@@ -3,7 +3,7 @@
 # 不向共享的 cargo/ 与 target/ 写任何东西。
 export RWS=/dev/shm/rewindfs-oscourse
 export EVAL=${EVAL:-$RWS/eval}
-export NVME=${NVME:-/data3/user/rewindfs-eval}
+export NVME=${NVME:-/data3/$USER/rewindfs-eval}
 export RUSTUP_HOME=$RWS/rustup
 export CARGO_HOME=$EVAL/cargo
 export CARGO_TARGET_DIR=$EVAL/target

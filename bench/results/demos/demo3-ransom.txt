@@ -1,0 +1,41 @@
+
+rewind:~/mnt$ # 一个程序开始把项目里的文件逐个覆写成随机字节
+rewind:~/mnt$ rewind run --name bulk-job -- overwrite-everything.sh
+rewind: session «bulk-job» (actor id:8) started at @24
+write refused after 5 file(s): Read-only file system
+rewind: session «bulk-job» finished at @29: 5 operation(s)
+  ~ /project/README.md  4.00 KiB → 100 B
+  ~ /project/src/main.rs  4.00 KiB → 119 B
+  ~ /project/src/lib.rs  4.00 KiB → 64 B
+  ~ /project/src/config.rs  4.00 KiB → 118 B
+  ~ /project/data/orders.csv  4.00 KiB → 75.8 KiB
+rewind: to take all of it back:  rewind undo --actor id:8
+rewind:~/mnt$ # 第 5 个文件之后，它的写入被拒绝了
+rewind:~/mnt$ rewind guard status
+guardian mode: freeze
+  window 10 s · threshold 8 · min files 5 · entropy high ≥ 7.2 · mass-delete hint at 200
+
+  ⚠ alert #1  2026-12-02 03:29:13  actor 8  score 15.0  5 file(s)  ops @25..@29  [ACTIVE]
+      · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
+      · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
+      · 10 秒窗口内评分 15.0，超过阈值 8.0
+      /project/data/orders.csv
+      /project/src/main.rs
+      /project/src/lib.rs
+      /project/src/config.rs
+      /project/README.md
+rewind:~/mnt$ # 一条命令回滚
+rewind:~/mnt$ rewind guard rollback 1
+  ~ /project/README.md  4.00 KiB → 100 B
+  ~ /project/src/main.rs  4.00 KiB → 119 B
+  ~ /project/src/lib.rs  4.00 KiB → 64 B
+  ~ /project/src/config.rs  4.00 KiB → 118 B
+  ~ /project/data/orders.csv  4.00 KiB → 75.8 KiB
+✔ undid 5 operation(s): 5 change(s) reverted as transaction @30
+the job stays frozen; `rewind guard release` lets it write again
+rewind:~/mnt$ head -1 project/README.md
+# acme-ledger
+rewind:~/mnt$ rewind fsck --quick
+checked 14 inode(s), 47 version(s), 0 chunk(s)
+✔ no problems found
+rewind:~/mnt$ 

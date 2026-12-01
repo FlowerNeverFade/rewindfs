@@ -4,11 +4,11 @@
 #   bench/cleanup.sh            卸载 + 结束进程 + 清空 work/（保留源码、构建产物、语料、结果）
 #   bench/cleanup.sh --all      在此基础上删除评测会话的两个专属目录（最终交付之后执行）
 #
-# 只动评测会话自己的东西：/dev/shm/rewindfs-oscourse/eval 与 /data3/user/rewindfs-eval。
+# 只动评测会话自己的东西：/dev/shm/rewindfs-oscourse/eval 与磁盘组的工作目录（$NVME，默认 /data3/$USER/rewindfs-eval）。
 set -u
 RWS=/dev/shm/rewindfs-oscourse
 EVAL=$RWS/eval
-NVME=/data3/user/rewindfs-eval
+NVME=${NVME:-/data3/$USER/rewindfs-eval}
 
 # 1) 编排脚本（先停它们，免得一边卸载一边又挂上）
 pkill -u "$(id -u)" -f "$EVAL/src/bench/harness/" 2>/dev/null

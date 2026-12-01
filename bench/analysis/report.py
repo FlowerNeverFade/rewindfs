@@ -108,6 +108,18 @@ def weak_signature_text(g):
             "对只有两个字节特征的格式不再放行可以消除这个盲区，代价是原地重写这几种文件的正常程序会被计分；这个取舍留作后续工作。")
 
 
+def own_cost_text(ratios):
+    """真实工具负载里“RewindFS 相对透传对照组”的范围。最好的一项与对照组持平甚至略快时照实说，不写成负的“慢百分之几”。"""
+    rp = {w: q["rewind_over_passthru"] for w, q in ratios.items() if q.get("rewind_over_passthru")}
+    if not rp:
+        return ""
+    best, worst = min(rp, key=rp.get), max(rp, key=rp.get)
+    hi = (rp[worst] - 1) * 100
+    if rp[best] >= 1.02:
+        return f"慢 {(rp[best] - 1) * 100:.0f}%–{hi:.0f}%"
+    return f"从持平（{best} 一项是 {rp[best]:.2f}×，以计算为主）到慢 {hi:.0f}%（{worst}）"
+
+
 def slow_text(s):
     """“局限”一章里关于性能的那一条：真实负载的范围与最差的一项，都取自数据。"""
     rw = (s.get("realworld") or {}).get("ratios") or {}
@@ -165,9 +177,9 @@ def conclusions(s):
     if seq and seq.get("rewind"):
         rwr = (s.get("realworld") or {}).get("ratios") or {}
         rn = [q["rewind_over_native"] for q in rwr.values() if q.get("rewind_over_native")]
-        rp = [q["rewind_over_passthru"] for q in rwr.values() if q.get("rewind_over_passthru")]
+        own = own_cost_text(rwr)
         real = (f"真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 {min(rn):.1f}×–{max(rn):.1f}×，其中大头是 FUSE 机制本身："
-                f"与一个什么都不做的 FUSE 透传文件系统相比，RewindFS 只慢 {(min(rp) - 1) * 100:.0f}%–{(max(rp) - 1) * 100:.0f}%。") if rn and rp else ""
+                f"与一个什么都不做的 FUSE 透传文件系统相比，RewindFS {own}。") if rn and own else ""
         bullets.append(f"**性能**：代价是真实的。{real}内存盘上 1 MiB 块顺序写文本数据，RewindFS {n(seq['rewind'])} MiB/s，纯 FUSE 透传 {n(seq['passthru'])} MiB/s，原生 tmpfs {n(seq['native'])} MiB/s；"
                        "最吃亏的是每次写都 fsync 的小块写，详见第 3 节。")
     return bullets
@@ -275,7 +287,7 @@ def build(s, results_dir):
                 tot = len([x_ for x_ in old if x_.get("test") == "crash" and x_.get("round")])
                 if bad:
                     viol = sum(((b.get("verify") or {}).get("check") or {}).get("violations") or 0 for b in bad)
-                    r.p(f"**这项测试抓到过一个真实的缺陷。** 上一个版本（M2.3）上同样的测试，{tot} 轮里有 {len(bad)} 轮失败、共 {viol} 个已确认的文件不对，"
+                    r.p(f"**这项测试抓到过一个真实的缺陷。** 在 M2.3 上，同样的测试 {tot} 轮里有 {len(bad)} 轮失败、共 {viol} 个已确认的文件不对，"
                         f"失败的全部是“并发回收”的回合（原始记录在 `results/defects/crash-m2.3.jsonl`）。根因是垃圾回收与“准备好了、还没提交”的写入之间的竞争，见第 7 节的缺陷 #5；"
                         "上表是修复之后、并且把并发回收的比例从四分之一提高到一半之后的结果。")
 
@@ -466,9 +478,9 @@ def build(s, results_dir):
                  x(q.get("passthru_over_native")), x(q.get("rewind_over_native")), x(q.get("rewind_over_passthru"), 2)]
                 for w, q in sorted(rw["ratios"].items(), key=lambda kv: list(names).index(kv[0]) if kv[0] in names else 99)]
         r.p(table(["负载", "原生（秒）", "FUSE 透传（秒）", "RewindFS（秒）", "透传 ÷ 原生", "RewindFS ÷ 原生", "RewindFS ÷ 透传"], rows))
-        rp = [q["rewind_over_passthru"] for q in rw["ratios"].values() if q.get("rewind_over_passthru")]
+        rp = own_cost_text(rw["ratios"])
         if rp:
-            r.p(f"最后一列是 RewindFS 自己的代价：与一个什么都不做的 FUSE 文件系统相比，慢 {(min(rp) - 1) * 100:.0f}%–{(max(rp) - 1) * 100:.0f}%。"
+            r.p(f"最后一列是 RewindFS 自己的代价：与一个什么都不做的 FUSE 文件系统相比，{rp}。"
                 "前面两列的大头——几倍的减速——是每个请求进出一次用户态的代价，任何 FUSE 文件系统都要付。")
         r.p(fig("realworld-overview", "真实工具负载"),
             f"每个负载同时是兼容性测试：解包结果与参考解包逐项一致（含 mtime）、git fsck 通过、编出来的程序能运行、sqlite 完整性检查通过——全部检查项通过：**{'是' if rw.get('all_checks_pass') else '否'}**；"

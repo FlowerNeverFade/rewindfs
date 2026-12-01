@@ -33,7 +33,7 @@ $ rm -rf project
 $ ls
 notes
 $ ls .rewind/at/demo-start/project/          # 过去就在这里，用普通的 ls / cat / cp 就能看
-Cargo.toml  data  docs  README.md  src
+Cargo.toml  README.md  data  docs  src
 $ rewind restore project --at demo-start
   + /project/
   + /project/Cargo.toml  66 B
@@ -49,13 +49,13 @@ $ rewind run --name agent -- cleanup-agent.sh          # 把一条命令当作�
 rewind: session «agent» finished at @42: 6 operation(s)
 $ echo "- [ ] check what the agent did" >> notes/todo.md   # 人同时也在干活
 $ rewind log -n 7
-    @37 00:23:09  bash[3159915]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
-    @38 00:23:09  rm[3159917]    unlink   /project/docs/design.md  59 B
-    @39 00:23:09  rm[3159917]    rmdir    /project/docs
-    @40 00:23:09  mv[3159918]    rename   /project/README.md  → /project/README.bak
-    @41 00:23:09  bash[3159915]  create   /project/scratch.tmp
-    @42 00:23:09  bash[3159915]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
-    @43 00:23:09  bash[3159785]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
+    @37 05:24:53  bash[1070755]  write    /project/src/main.rs  119 B → 28 B  +28 B new  shared 0%  H=3.90
+    @38 05:24:53  rm[1070756]    unlink   /project/docs/design.md  59 B
+    @39 05:24:53  rm[1070756]    rmdir    /project/docs
+    @40 05:24:53  mv[1070757]    rename   /project/README.md  → /project/README.bak
+    @41 05:24:53  bash[1070755]  create   /project/scratch.tmp
+    @42 05:24:53  bash[1070755]  write    /project/scratch.tmp  0 B → 4 B  +4 B new  H=2.00
+    @43 05:24:53  bash[1070634]  write    /notes/todo.md  49 B → 80 B  +80 B new  shared 0%  H=3.68
 $ rewind undo --actor agent
   ~ /project/src/main.rs  28 B → 119 B
   - /project/scratch.tmp  4 B
@@ -73,7 +73,7 @@ $ tail -1 notes/todo.md                                # 人写的那一行还�
 $ rewind run --name bulk-job -- overwrite-everything.sh
 write refused after 5 file(s): Read-only file system
 $ rewind guard status
-  ⚠ alert #1  2026-12-02 00:23:10  actor 11  score 15.0  5 file(s)  ops @45..@49  [ACTIVE]
+  ⚠ alert #1  2026-12-02 05:24:54  actor 11  score 15.0  5 file(s)  ops @45..@49  [ACTIVE]
       · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
       · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
       · 10 秒窗口内评分 15.0，超过阈值 8.0
@@ -89,7 +89,7 @@ $ head -1 project/README.md
 $ setsid -w one-process-per-file.sh                    # 每个文件一个新进程
 write refused after 5 file(s): Read-only file system
 $ rewind guard status | grep -A 3 ACTIVE
-  ⚠ alert #2  2026-12-02 00:23:10  actor 25  score 15.0  5 file(s)  ops @51..@55  [ACTIVE]
+  ⚠ alert #2  2026-12-02 05:24:54  actor 25  score 15.0  5 file(s)  ops @51..@55  [ACTIVE]
       · 5 个已有文件被高熵内容整体改写（与旧版本平均共享 0%）
       · 其中 5 个文件原本是文本或已知格式，改写后无法识别类型
       · 10 秒窗口内评分 15.0，超过阈值 8.0
@@ -177,7 +177,20 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 | 独立评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
 
 <!-- BENCH:START -->
-评测结果摘要将在评测完成后填入此处（数据来源：`bench/results/summary.json`）。
+## 评测结果摘要
+
+被测版本 **M2.5**（git 5679424）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；原始记录在 [`bench/results/`](bench/results)，每个数字都可以用 `bench/` 下的脚本重新得到。
+
+- **正确性**：经过真实 FUSE 挂载的差分测试 21 次运行、42,000 步随机操作，逐步比较系统调用结果与整棵目录树，差异 0 处；6,300 次历史视图抽查失败 0 次；273 次恢复失败 0 次。
+- **崩溃一致性**：内核库层面 4,800 个随机掉电点，违反“恢复结果是已提交历史的前缀、已确认的数据不丢”的 0 个；挂载之后 80 轮 kill -9 / 掉电（约一半的回合同时在做垃圾回收），违规文件 0 个。
+- **时间旅行**：100,000 个文件被 `rm -rf` 之后，恢复用时 1.48 s，恢复过程新写入的数据 0 字节；打一个标签约 2.5 ms，与文件数无关。
+- **空间**：Linux 6.6.1–6.6.5 五个版本的源码树整棵覆盖写入，逻辑 6.30 GiB，数据块落盘 0.43 GiB（去重 5.3×、LZ4 2.8×、合计 14.8×）；连同日志与索引，数据目录共 0.58 GiB。
+- **Guardian**：13 种批量覆写形态里 12 种每次都被拦住，拦住之前最多 20 个文件被改写；没有每次拦住的是“每 10 秒 1 个文件（比检测窗口还慢）”。所有试验（含没拦住的）恢复之后丢失 0 个文件。12 种良性负载里 1 种被误报。
+- **性能**：代价是真实的。真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 1.1×–6.9×，其中大头是 FUSE 机制本身：与一个什么都不做的 FUSE 透传文件系统相比，RewindFS 从持平（cargo 一项是 0.93×，以计算为主）到慢 60%（sqlite）。内存盘上 1 MiB 块顺序写文本数据，RewindFS 314 MiB/s，纯 FUSE 透传 596 MiB/s，原生 tmpfs 2,593 MiB/s；最吃亏的是每次写都 fsync 的小块写，详见评测报告第 3 节。
+
+![开销分解：FUSE 机制与 RewindFS 自己的工作各占多少](bench/figures/perf-overview-tmpfs.light.png)
+
+![回到过去要多久](bench/figures/timetravel-scale.light.png)
 <!-- BENCH:END -->
 
 ## 设计取舍与局限

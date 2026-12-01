@@ -26,7 +26,7 @@ import time
 
 RWS = os.environ.get("RWS", "/dev/shm/rewindfs-oscourse")
 EVAL = os.environ.get("EVAL", RWS + "/eval")
-NVME = os.environ.get("NVME", "/data3/user/rewindfs-eval")
+NVME = os.environ.get("NVME") or f"/data3/{os.environ.get('USER', 'user')}/rewindfs-eval"
 RWBENCH = os.environ.get("RWBENCH", EVAL + "/bin/rwbench")
 REWIND = os.environ.get("REWIND") or (EVAL + "/kernel/current/rewind" if os.path.exists(EVAL + "/kernel/current/rewind") else RWS + "/stable/bin/rewind")
 REWIND = os.path.realpath(REWIND)     # 解析掉 current 这个符号链接：一次运行自始至终用同一个二进制
