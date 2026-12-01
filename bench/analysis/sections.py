@@ -586,6 +586,105 @@ def micro(raw):
             "core_version": d.get("core_version"), "size": d.get("size"), "reps": d.get("reps"), "rows": d.get("rows")}
 
 
+# ───────────────────────────── 修复前后对照 ─────────────────────────────
+
+def fixes(results, s):
+    """修复前后对照：同一个复现脚本或同一项测试，分别跑在修复之前的那个版本与当前版本上。
+
+    before 取自存档的原始记录（results/defects/），after 取自本次汇总的各节（#1 的 after 也在 results/defects/ 里，
+    用同一个复现脚本在当前版本上重测）。s 是已经装好各节的 summary。
+    """
+    dd = os.path.join(results, "defects")
+
+    def short(v):
+        return v.split()[0] if v else None
+
+    items = []
+    stale = load(dd, "restore-stale-read")
+    b = next((e for e in stale if e.get("which") == "before"), None)
+    a = next((e for e in reversed(stale) if e.get("which") == "after"), None)       # 重测过就取最后一次
+    if a and b:
+        # 最早的两条记录没有记下版本，只有二进制的校验和：3322… 是从 M2.1 的源码包重新构建的，417b… 是 M2.4 的发布二进制
+        known = {"3322470791349a38ab840ac8954e33afd0e543ffb59268a15fcae842ad5c46aa": "M2.1", "417b024e056108d78bba4e76bdd154642d2c83f58abd40715236e5d1bde83f7b": "M2.4"}
+
+        def pick(e):
+            r = e["result"]
+            return {"version": short(e.get("version")) or known.get(e.get("binary_sha256")), "binary_sha256": e.get("binary_sha256"), "reads": r["reads"], "stale_reads": r["stale_content"],
+                    "rounds": r["iterations"], "rounds_with_stale_reads": r["rounds_with_any_problem"]}
+        items.append({"id": "1", "fixed_in": "M2.2", "what": "restore 一返回就把刚恢复的文件全部读一遍", "script": "bench/harness/repro/restore_stale_read.py",
+                      "before": pick(b), "after": pick(a)})
+
+    uo_rows = load(dd, "undo-overlap-m2.1")
+    uo = [e for e in uo_rows if e.get("test") == "undotest" and e.get("overlap")]
+    cor = s.get("correctness") or {}
+    cur = (cor.get("undotest") or {}).get("overlap")
+    if uo and cur:
+        def sm(k):
+            return sum((e.get("shared") or {}).get(k) or 0 for e in uo)
+        items.append({"id": "2", "fixed_in": "M2.3", "what": "两个进程交错修改同一批文件，撤销其中一个", "script": "bench/harness/correctness.py（重叠模式）",
+                      "before": {"version": short(version_of(uo_rows)), "seeds": len(uo), "files_with_leftover": sm("residue_of_a_remaining"),
+                                 "files_with_leftover_but_unreported": sm("not_reported")},
+                      "after": {"version": short(cor.get("_version")), "seeds": cur["runs"], "files_with_leftover_but_unreported": cur["files_with_leftover_but_unreported"],
+                                "conflicts_reported": cur["conflicts_reported"]}})
+
+    oc_rows = load(dd, "crash-m2.3")
+    oc = [e for e in oc_rows if e.get("test") == "crash" and e.get("round")]
+    crash_now = s.get("crash")
+    if oc and crash_now:
+        bad = [e for e in oc if not (e.get("verify") or {}).get("ok")]
+        t = crash_now["total"]
+        items.append({"id": "5", "fixed_in": "M2.4", "what": "负载进行中并发回收，然后 kill -9 / 掉电", "script": "bench/harness/crash.py",
+                      "before": {"version": short(version_of(oc_rows)), "rounds": len(oc), "rounds_failed": len(bad),
+                                 "violations": sum(((e.get("verify") or {}).get("check") or {}).get("violations") or 0 for e in bad)},
+                      "after": {"version": short(crash_now.get("_version")), "rounds": t["rounds_checked"], "rounds_ok": t["rounds_ok"],
+                                "rounds_failed": t["rounds_checked"] - t["rounds_ok"], "violations": t["violations"]}})
+
+    pv = s.get("previous_version") or {}
+    picks = [("单路顺序读（重新挂载后首次读，1 MiB 块）", "perf.seq", dict(op="seqread", bs="1M", pattern="text", cache="remount"), "MiB/s"),
+             ("4 KiB 随机读（未命中页缓存）", "perf.rand", dict(op="randread", cache="miss"), "次/秒"),
+             ("4 KiB 同步随机写", "perf.rand", dict(op="randwrite", fsync="each"), "次/秒"),
+             ("创建 4 KiB 文件", "perf.meta", dict(op="create", config="small4k"), "次/秒")]
+    ms = []
+    for name, group, lab, unit in picks:
+        for m in pv.get("metrics") or []:
+            if m["group"] == group and m["labels"].get("kind") == "rewind" and m["labels"].get("backend") == "tmpfs" and all(m["labels"].get(k) == v for k, v in lab.items()):
+                ms.append({"what": name, "unit": unit, "metric": m["id"], "before": m["before"], "after": m["after"], "ratio": m["ratio"]})
+                break
+    if ms:
+        items.append({"id": "6", "fixed_in": "M2.5", "what": "性能评测的同一批项目（内存组，RewindFS）", "script": "bench/harness/perf.py",
+                      "before": {"version": short(pv.get("version"))}, "after": {"version": short((s.get("section_versions") or {}).get("perf"))}, "metrics": ms})
+
+    gb_rows = load(os.path.join(dd, "guardian-before", "raw"), "guardian")
+    gb = [e for e in gb_rows if e.get("test") == "detect"]
+    g = s.get("guardian") or {}
+    now = {f["form"]: f for f in (g.get("detect") or {}).get("forms") or []}
+    for form, fixed in (("per-file-process", "M2.3"), ("detached-process", "M2.3"), ("separate-8", "M2.3"), ("truncate-first", "M2.4")):
+        rs = [e for e in gb if e.get("form") == form]
+        f = now.get(form)
+        if not rs or not f:
+            continue
+        alerts = [e.get("alerts") or 0 for e in rs]
+        st = f.get("files_overwritten_before_denial")
+        items.append({"id": "guardian:" + form, "fixed_in": fixed, "what": "Guardian：" + f["what"], "script": "bench/harness/guardian.py",
+                      "before": {"version": short(version_of(gb_rows)), "trials": len(rs), "detected": sum(1 for e in rs if e.get("detected")),
+                                 "alerts_per_trial_min": min(alerts), "alerts_per_trial_max": max(alerts),
+                                 "files_overwritten_max": max(e.get("files_overwritten") or 0 for e in rs)},
+                      "after": {"version": short(g.get("_version")), "trials": f["trials"], "detected": f["detected"], "alerts_max": f.get("alerts_max"),
+                                "files_overwritten_before_denial_median": st["median"] if st else None,
+                                "files_lost_after_recovery": f["files_lost_after_recovery"]}})
+    if not items:
+        return None
+    return {
+        "_doc": "修复前后对照：同一个复现脚本或同一项测试，分别跑在修复之前的那个版本（before）与当前版本（after）上。id 是报告第 7 节的缺陷编号，"
+                "guardian:<形态> 是 Guardian 评测里的一种形态；fixed_in 是修复它的版本；version 是测量所用的内核版本（早期存档没有记下版本的为 null）。"
+                "#1：reads 次读里有 stale_reads 次读到恢复之前的内容。#2：files_with_leftover_but_unreported = 撤销之后仍留有被撤销者的修改、却没有报告为冲突的文件数。"
+                "#5：violations = 重启之后内容不对或丢失的“已确认”文件数。#6：metrics 里是同一项性能指标的中位数，ratio = after ÷ before。"
+                "Guardian 各项的 before 是用“只回滚第一条告警”的旧脚本测的，所以只取告警条数与被改写的文件数，不取“恢复后丢失”。"
+                "原始记录在 results/defects/，复现办法见 bench/defects.sh。",
+        "items": items,
+    }
+
+
 # ───────────────────────────── 要点 ─────────────────────────────
 
 def headline(s):

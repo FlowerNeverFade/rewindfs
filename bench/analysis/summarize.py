@@ -275,6 +275,9 @@ def main():
     prev = previous_version(args.results, metrics)
     if prev and has_rewind:
         summary["previous_version"] = prev
+    fx = sections.fixes(args.results, summary)
+    if fx:
+        summary["fixes"] = fx
     summary["headline"] = sections.headline(summary)
     out = os.path.join(args.results, "summary.json")
     with open(out, "w", encoding="utf-8", newline="\n") as f:

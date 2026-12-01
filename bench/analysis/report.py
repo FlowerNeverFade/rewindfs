@@ -590,72 +590,41 @@ def build(s, results_dir):
         "缺陷 #5 值得多说一句：去重、垃圾回收、保守的崩溃恢复——三个各自正确的机制，在读锁与写锁之间的缝隙里组合出了错误。内核自己的测试是单线程的，“准备”和“提交”在同一次调用里完成，"
         "原理上测不到；它是被一个独立设计的、把“并发回收”当作随机维度的崩溃测试抓到的。修复之后的不变式是“已提交的版本只引用仓库里确实存在的块”，由提交时的复查保证。")
 
-    # 修复前后对照：同一个复现脚本 / 同一项测试，分别跑在修复之前的版本与当前版本上（原始记录在 results/defects/）
-    dd = os.path.join(results_dir, "defects")
+    # 修复前后对照：同一个复现脚本 / 同一项测试，分别跑在修复之前的版本与当前版本上（summary.json 的 fixes 一节；原始记录在 results/defects/）
     ev = []
-    stale = sections.load(dd, "restore-stale-read")
-    b = next((e["result"] for e in stale if e.get("which") == "before"), None)
-    a = next((e["result"] for e in stale if e.get("which") == "after"), None)
-    if a and b:
-        ev.append(["#1", "`restore` 一返回就把刚恢复的文件全部读一遍（`harness/repro/restore_stale_read.py`）",
-                   f"{n(b['reads'])} 次读里 **{n(b['stale_content'])}** 次读到恢复之前的内容（{b['iterations']} 轮里 {b['rounds_with_any_problem']} 轮出现）",
-                   f"{n(a['reads'])} 次读里 **{a['stale_content']}** 次"])
-    uo = [e for e in sections.load(dd, "undo-overlap-m2.1") if e.get("test") == "undotest" and e.get("overlap")]
-    cur = (cor.get("undotest") or {}).get("overlap")
-    if uo and cur:
-        sm = lambda k: sum((e.get("shared") or {}).get(k) or 0 for e in uo)  # noqa: E731
-        ev.append(["#2", "两个进程交错修改同一批文件，撤销其中一个（`correctness.py` 的重叠模式）",
-                   f"{len(uo)} 个种子：A 的修改有残留的文件 {sm('residue_of_a_remaining')} 个，其中 **{sm('not_reported')}** 个没有报告为冲突",
-                   f"{cur['runs']} 个种子：有残留却没有报告的文件 **{cur['files_with_leftover_but_unreported']}** 个（如实报告的冲突 {cur['conflicts_reported']} 处）"])
-    oc = [e for e in (sections.load(dd, "crash-m2.3") or sections.load(os.path.join(results_dir, "m23"), "crash")) if e.get("test") == "crash" and e.get("round")]
-    if oc and crash:
-        bad = [e for e in oc if not (e.get("verify") or {}).get("ok")]
-        viol = sum(((e.get("verify") or {}).get("check") or {}).get("violations") or 0 for e in bad)
-        ev.append(["#5", "负载进行中并发回收，然后 kill -9 / 掉电（`crash.py`）", f"{len(oc)} 轮里 **{len(bad)}** 轮核对失败，共 {viol} 个已确认的文件不对",
-                   f"{crash['total']['rounds_ok']} 轮核对通过，违规文件 **{crash['total']['violations']}** 个（并发回收的回合从四分之一加到了一半）"])
-    pv = (s.get("previous_version") or {}).get("metrics") or []
-
-    def pv_one(group, kind, **lab):
-        for m in pv:
-            if m["group"] == group and m["labels"].get("kind") == kind and m["labels"].get("backend") == "tmpfs" and all(m["labels"].get(k) == v for k, v in lab.items()):
-                return m
-        return None
-    picks6 = [("单路顺序读（重新挂载后首次读，1 MiB 块）", "perf.seq", dict(op="seqread", bs="1M", pattern="text", cache="remount"), "MiB/s"),
-              ("4 KiB 随机读（未命中页缓存）", "perf.rand", dict(op="randread", cache="miss"), "次/秒"),
-              ("4 KiB 同步随机写", "perf.rand", dict(op="randwrite", fsync="each"), "次/秒"),
-              ("创建 4 KiB 文件", "perf.meta", dict(op="create", config="small4k"), "次/秒")]
-    b6, a6 = [], []
-    for name, group, lab, unit in picks6:
-        m = pv_one(group, "rewind", **lab)
-        if m:
-            b6.append(f"{name} {n(m['before'])} {unit}")
-            a6.append(f"{n(m['after'])} {unit}（{x(m['ratio'], 2)}）")
-    if b6:
-        ev.append(["#6", "性能评测的同一批项目（`perf.py`，内存组，RewindFS）", "；".join(b6), "；".join(a6)])
-    gb = [e for e in sections.load(os.path.join(dd, "guardian-before", "raw"), "guardian") if e.get("test") == "detect"]
-    now = {f["form"]: f for f in (g.get("detect") or {}).get("forms") or []}
-    for form in ("per-file-process", "detached-process", "separate-8", "truncate-first"):
-        rs = [e for e in gb if e.get("form") == form]
-        f = now.get(form)
-        if not rs or not f:
-            continue
-        det = sum(1 for e in rs if e.get("detected"))
-        over = max(e.get("files_overwritten") or 0 for e in rs)
-        alerts = sorted({e.get("alerts") or 0 for e in rs})
-        if det == 0:
-            before = f"{len(rs)} 次试验都没有告警，{over} 个文件全部被改写（事后 `restore` 可以全部找回）"
-        elif max(alerts) > 1:
-            # 存档的这次运行用的是“只回滚第一条告警”的旧脚本，当时记下的“恢复后丢失”不能用；能用的是告警条数与被改写的文件数。
-            before = (f"{det} / {len(rs)} 次告警，但各个进程各自为战：每次试验 **{alerts[0] if len(alerts) == 1 else f'{alerts[0]}–{alerts[-1]}'}** 条告警，"
-                      f"**{over}** 个文件被改写之后才全部停下")
-        else:
-            before = f"{det} / {len(rs)} 次告警"
-        st = f["files_overwritten_before_denial"]
-        ev.append(["—", f"Guardian：{f['what']}（`guardian.py`）", before,
-                   (f"{f['detected']} / {f['trials']} 次被拦住，" + (f"每次试验至多 {f['alerts_max']} 条告警，" if (f.get("alerts_max") or 0) >= 1 and max(alerts) > 1 else "")
-                    + f"拦住之前改写 {st['median']:g} 个文件，恢复后丢失 **{f['files_lost_after_recovery']}** 个") if st else "–"])
+    for it in (s.get("fixes") or {}).get("items") or []:
+        b, a = it.get("before") or {}, it.get("after") or {}
+        if it["id"] == "1":
+            ev.append(["#1", "`restore` 一返回就把刚恢复的文件全部读一遍（`harness/repro/restore_stale_read.py`）",
+                       f"{n(b['reads'])} 次读里 **{n(b['stale_reads'])}** 次读到恢复之前的内容（{b['rounds']} 轮里 {b['rounds_with_stale_reads']} 轮出现）",
+                       f"{n(a['reads'])} 次读里 **{a['stale_reads']}** 次"])
+        elif it["id"] == "2":
+            ev.append(["#2", "两个进程交错修改同一批文件，撤销其中一个（`correctness.py` 的重叠模式）",
+                       f"{b['seeds']} 个种子：A 的修改有残留的文件 {b['files_with_leftover']} 个，其中 **{b['files_with_leftover_but_unreported']}** 个没有报告为冲突",
+                       f"{a['seeds']} 个种子：有残留却没有报告的文件 **{a['files_with_leftover_but_unreported']}** 个（如实报告的冲突 {a['conflicts_reported']} 处）"])
+        elif it["id"] == "5":
+            ev.append(["#5", "负载进行中并发回收，然后 kill -9 / 掉电（`crash.py`）", f"{b['rounds']} 轮里 **{b['rounds_failed']}** 轮核对失败，共 {b['violations']} 个已确认的文件不对",
+                       f"{a['rounds_ok']} 轮核对通过，违规文件 **{a['violations']}** 个（并发回收的回合从四分之一加到了一半）"])
+        elif it["id"] == "6":
+            ev.append(["#6", "性能评测的同一批项目（`perf.py`，内存组，RewindFS）", "；".join(f"{m['what']} {n(m['before'])} {m['unit']}" for m in it["metrics"]),
+                       "；".join(f"{n(m['after'])} {m['unit']}（{x(m['ratio'], 2)}）" for m in it["metrics"])])
+        elif it["id"].startswith("guardian:"):
+            lo, hi = b["alerts_per_trial_min"], b["alerts_per_trial_max"]
+            if b["detected"] == 0:
+                before = f"{b['trials']} 次试验都没有告警，{b['files_overwritten_max']} 个文件全部被改写（事后 `restore` 可以全部找回）"
+            elif hi > 1:
+                # 存档的这次运行用的是“只回滚第一条告警”的旧脚本，当时记下的“恢复后丢失”不能用；能用的是告警条数与被改写的文件数。
+                before = (f"{b['detected']} / {b['trials']} 次告警，但各个进程各自为战：每次试验 **{lo if lo == hi else f'{lo}–{hi}'}** 条告警，"
+                          f"**{b['files_overwritten_max']}** 个文件被改写之后才全部停下")
+            else:
+                before = f"{b['detected']} / {b['trials']} 次告警"
+            ev.append(["—", f"{it['what']}（`guardian.py`）", before,
+                       (f"{a['detected']} / {a['trials']} 次被拦住，" + (f"每次试验至多 {a['alerts_max']} 条告警，" if (a.get("alerts_max") or 0) >= 1 and hi > 1 else "")
+                        + f"拦住之前改写 {a['files_overwritten_before_denial_median']:g} 个文件，恢复后丢失 **{a['files_lost_after_recovery']}** 个")
+                       if a.get("files_overwritten_before_denial_median") is not None else "–"])
     if ev:
-        r.p("### 修复前后对照", "同一个复现脚本或同一项测试，分别跑在修复之前的那个版本和当前版本上。原始记录在 `results/defects/`，复现办法见 `bench/defects.sh`。",
+        r.p("### 修复前后对照", "同一个复现脚本或同一项测试，分别跑在修复之前的那个版本和当前版本上。原始记录在 `results/defects/`，复现办法见 `bench/defects.sh`；"
+            "这张表的数字在 `summary.json` 的 `fixes` 一节。",
             table(["#", "测试", "修复之前", "当前版本"], ev))
 
     # ── 8 局限 ──

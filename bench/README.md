@@ -241,6 +241,8 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
                                                     {value: {median, q1, q3, …}, unit, freq_mhz, daemon_cpu_secs, handler_read_mean_us | handler_fsync_mean_us}}},
                    "findings": {"rewind": {hint: {<操作>: {off, on, ratio}}, freq_mhz_single_read: {off, on}, plain_best_single_stream, boosted_best_single_stream, pinned_control}} },
   "previous_version": { "version", "metrics": [{id, labels, unit, before, after, ratio}] },   // 同一批性能指标在上一个版本（M2.4）上的中位数，与当前版本配对
+  "fixes":       { "items": [{ "id", "fixed_in", "what", "script", "before": {version, …}, "after": {version, …} }] },   // 修复前后对照：缺陷 #1 #2 #5 #6 与 Guardian 的四种形态，
+                                                                              // 同一个复现脚本或同一项测试在修复之前的版本与当前版本上的数字（REPORT 第 7 节的那张表）
   "micro":       { "rows": […] },         // 内核库的单线程微基准
   "headline":    { <键>: {"value", "unit", "source"} }   // 给幻灯片 / 视频用的少数几个数，每个带出处
 }
