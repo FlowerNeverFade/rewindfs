@@ -651,7 +651,7 @@ def build(s, results_dir):
             rows = [[name, n(c[k]["off"]), n(c[k]["freeze"]), f"{(c[k].get('freeze_over_off', 0) - 1) * 100:+.1f}%"] for k, name in keys if k in c]
             r.p("### 开着它要付出多少", table(["负载", "Guardian 关闭", "Guardian 开启", "差异"], rows),
                 f"各 {c.get('n', '?')} 次交替测量的中位数。"
-                + (lambda ds: f"连同表里没有列出的几项元数据操作，{len(ds)} 项的差异在 {min(ds):+.1f}% 到 {max(ds):+.1f}% 之间，有快有慢，是测量噪声："
+                + (lambda ds: f"连同表里没有列出的几项元数据操作，{len(ds)} 项的差异在 {min(ds):+.1f}% 到 {max(ds):+.1f}% 之间，有快有慢、没有一致的方向，在测量噪声的量级之内："
                    if ds else "差异在测量噪声之内：")([(v["freeze_over_off"] - 1) * 100 for v in c.values() if isinstance(v, dict) and v.get("freeze_over_off")])
                 + "Guardian 用到的信号（写入内容的熵、与上一版本的共享率、文件头类型）都是提交路径上本来就要算的。")
 
