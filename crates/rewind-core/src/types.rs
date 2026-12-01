@@ -182,6 +182,7 @@ impl OpKind {
 /// 操作标志位（`OpHead::flags`）。
 pub const FLAG_PARTIAL: u8 = 1; // 写缓冲超限产生的中间提交
 pub const FLAG_SUSPICIOUS: u8 = 2; // 被 Guardian 判为可疑
+pub const FLAG_CONT: u8 = 4; // 紧接在一次中间提交之后、属于同一次“保存”的后续提交
 pub const FLAG_BY_RESTORE: u8 = 8; // 由 restore/undo 产生
 
 /// `u8` 编码的“不适用”。

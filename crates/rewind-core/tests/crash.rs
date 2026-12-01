@@ -18,12 +18,12 @@ use std::sync::Arc;
 #[test]
 fn power_loss_at_any_write_recovers_a_consistent_prefix() {
     let mut checked = 0;
-    for seed in 1..=60u64 {
+    for seed in 1..=240u64 {
         let faulty = Arc::new(FaultyBackend::new(seed));
-        let mut h = Harness::new(Fs::open(faulty.clone(), small_chunk_opts(), T0).unwrap(), seed);
-        // 掉电点：第 5 ~ 600 次后端写入之间的任意一次。
-        let crash_at = 5 + Rng::new(seed ^ 0xC0FFEE).below(600);
+        // 掉电点：第 1 ~ 700 次后端写入之间的任意一次（包括文件系统初始化的过程中）。
+        let crash_at = 1 + Rng::new(seed ^ 0xC0FFEE).below(700);
         faulty.crash_after_writes(crash_at);
+        let mut h = Harness::new(Fs::open(faulty.clone(), small_chunk_opts(), T0).unwrap(), seed);
 
         let mut synced = 0;
         for _ in 0..400 {
@@ -80,7 +80,7 @@ fn power_loss_at_any_write_recovers_a_consistent_prefix() {
         let fs3 = Fs::open(disk, small_chunk_opts(), T0).unwrap();
         assert_tree_eq(&dump(&fs3, None), &model, &format!("{what}: second reopen"));
     }
-    assert!(checked >= 40, "only {checked} crash points were exercised");
+    assert!(checked >= 150, "only {checked} crash points were exercised");
 }
 
 /// 日志尾部的各种损坏：截断在任意字节处、最后一条记录被改坏。
@@ -208,4 +208,62 @@ fn checkpoint_shortens_the_journal_and_changes_nothing() {
         assert_tree_eq(&dump(&fs, Some(seq)), &history[seq as usize], &format!("view at @{seq}"));
     }
     assert!(fs.fsck(true).unwrap().errors.is_empty());
+}
+
+/// 切换检查点时如果中断，可能留下“只有日志、没有检查点”的更高 epoch。
+/// 恢复时必须认出它是空壳并忽略，而不是把仓库当成空的重新初始化。
+#[test]
+fn orphan_journal_of_an_interrupted_checkpoint_is_ignored() {
+    for with_checkpoint in [false, true] {
+        let be = Arc::new(MemBackend::new());
+        let mut h = Harness::new(Fs::open(be.clone(), small_chunk_opts(), T0).unwrap(), 5);
+        for _ in 0..120 {
+            h.step(None);
+        }
+        if with_checkpoint {
+            h.fs.checkpoint().unwrap();
+            for _ in 0..40 {
+                h.step(None);
+            }
+        }
+        h.fs.sync().unwrap();
+        let (model, head) = (h.model.clone(), h.fs.head());
+        let epoch = if with_checkpoint { 1 } else { 0 };
+        drop(h);
+        // 伪造中断现场：下一个 epoch 的日志文件已经出现，但对应的检查点并不存在。
+        for orphan in [&b""[..], &b"RWJNL01\n"[..]] {
+            be.put(&format!("journal-{:06}.log", epoch + 1), orphan).unwrap();
+            let fs = Fs::open(be.clone(), small_chunk_opts(), T0).unwrap();
+            assert_eq!(fs.head(), head, "the orphan journal must not hide the real history");
+            assert_tree_eq(&dump(&fs, None), &model, "state after ignoring the orphan journal");
+            let names: Vec<String> = be.list().unwrap().into_iter().map(|(n, _)| n).collect();
+            assert!(!names.contains(&format!("journal-{:06}.log", epoch + 1)), "the orphan must be cleaned up: {names:?}");
+            assert!(names.contains(&format!("journal-{epoch:06}.log")), "the real journal must be kept: {names:?}");
+        }
+    }
+}
+
+/// 日志被毁、但数据段还在的仓库：宁可报错，也不能悄悄当成空的重新开始。
+#[test]
+fn a_store_with_data_but_no_genesis_is_never_reinitialized() {
+    let be = Arc::new(MemBackend::new());
+    let mut h = Harness::new(Fs::open(be.clone(), small_chunk_opts(), T0).unwrap(), 6);
+    for _ in 0..60 {
+        h.step(None);
+    }
+    h.fs.sync().unwrap();
+    drop(h);
+    let before = be.snapshot();
+    be.put("journal-000000.log", b"garbage, not a journal").unwrap();
+    let err = Fs::open(be.clone(), small_chunk_opts(), T0).err().expect("open must fail");
+    assert_eq!(err.errno, Errno::EIO, "{err}");
+    // 失败的打开不能动仓库里的任何东西（除了我们自己放进去的那份坏日志）。
+    for (name, data) in &before {
+        if name != "journal-000000.log" {
+            assert_eq!(be.read_all(name).unwrap(), *data, "{name} must be untouched");
+        }
+    }
+    // 一个真正全新的目录则照常初始化。
+    let fresh = Fs::open(Arc::new(MemBackend::new()), small_chunk_opts(), T0).unwrap();
+    assert_eq!(fresh.head(), 0);
 }

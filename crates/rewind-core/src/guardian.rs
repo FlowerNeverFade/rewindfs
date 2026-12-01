@@ -172,6 +172,12 @@ pub struct Observation<'a> {
     pub replaced: bool,
 }
 
+/// “写出一个新文件、随后删掉原文件”的配对条件：被删的原文件有实际内容，且两者大小相近
+/// （内容被整体变换后大小基本不变，至多多出一点头部或填充）。
+fn similar_size(new_size: u64, old_size: u64) -> bool {
+    old_size >= 64 && new_size + 4096 >= old_size && new_size <= old_size + old_size / 4 + 4096
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
     Overwrite,
@@ -195,8 +201,8 @@ struct Ev {
 struct Window {
     events: VecDeque<Ev>,
     deletes: VecDeque<TimeNs>,
-    /// 新建的、无法识别类型的高熵文件：(时间, 所在目录)。
-    pending: VecDeque<(TimeNs, Ino)>,
+    /// 新建的、无法识别类型的高熵文件：(时间, 所在目录, inode, 大小)。
+    pending: VecDeque<(TimeNs, Ino, Ino, u64)>,
     active_alert: Option<u32>,
     /// 本轮可疑活动的第一个操作（窗口内的事件会过期，这个值不会，直到活动彻底停下）。
     episode: Option<Seq>,
@@ -344,19 +350,21 @@ impl Guardian {
                         hit = Some((1.5, Reason::PartialOverwrite, false));
                     }
                 } else if o.size_before == 0 && cipher_like {
-                    w.pending.push_back((o.time, o.parent));
+                    w.pending.push_back((o.time, o.parent, o.ino, o.size_after));
                 }
             }
             OpKind::Unlink => {
                 w.deletes.push_back(o.time);
-                if let Some(pos) = w.pending.iter().position(|p| p.1 == o.parent) {
+                // 被删的正是那个高熵新文件本身：与“替换原文件”无关，把它从待配对列表里拿掉。
+                w.pending.retain(|p| p.2 != o.ino);
+                if let Some(pos) = w.pending.iter().position(|p| p.1 == o.parent && similar_size(p.3, o.size_before)) {
                     w.pending.remove(pos);
                     hit = Some((2.5, Reason::ReplaceAndDelete, false));
                 }
             }
             OpKind::Rename => {
                 if o.replaced {
-                    if let Some(pos) = w.pending.iter().position(|p| p.1 == o.parent) {
+                    if let Some(pos) = w.pending.iter().position(|p| p.2 == o.ino) {
                         w.pending.remove(pos);
                         hit = Some((2.5, Reason::ReplaceAndDelete, false));
                     }

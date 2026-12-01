@@ -6,7 +6,7 @@
 
 ## 1. 一句话
 
-RewindFS 是一个基于 Rust + FUSE（`fuser` 0.19，即 `fuse-rs` 的官方继任分支）的用户态文件系统：
+RewindFS 是一个基于 Rust + FUSE（`fuser` 0.19，由 `fuse-rs` fork 而来、持续维护的社区延续分支）的用户态文件系统：
 **每次保存自动成为一个版本（写时复制 + 内容定义分块去重 + 压缩），每个操作记到发起进程，
 异常行为实时熔断，任意文件 / 目录 / 某进程的全部改动都能倒带。**
 
@@ -68,7 +68,10 @@ git 只由主会话提交；其它会话**不要执行任何 git 命令**。协�
 └──────────────────────────────────────────────────────────────────────────────┘
       │ Backend trait（MemBackend：测试 / 浏览器；DirBackend：磁盘目录）
       ▼
-  store/  chunks-000001.seg …   journal-000000000001.log …   MANIFEST
+  store/  chunks-000001.seg (+ .idx 旁路索引) …   数据段：只追加，记录 = 46 字节头 + 负载
+          journal-<epoch:06>.log                    事务日志（WAL）
+          checkpoint-<epoch:06>.ckpt                检查点（元数据全量快照；与同 epoch 的日志配对）
+          LOCK  endpoint  daemon.log                挂载期间的排他锁、守护进程地址与令牌、日志
 ```
 
 关键概念（前端展示时请使用这些术语）：
@@ -342,31 +345,77 @@ export async function loadRewind(bytes /* ArrayBuffer */) {
 
 ## 6. 命令行（供文档 / PPT / 视频 / 网页里的终端演示引用）
 
+以实现为准（`rewind help` 打印的就是这份清单；M2 定稿）：
+
 ```
-rewind mount <store> <mountpoint> [--http 127.0.0.1:7878] [--threads N] [--guard off|alert|freeze|rollback] [-f]
-rewind status                          # 容量、去重率、压缩率、版本数
-rewind log [path] [-n 50] [--actor PID] [--since 10m] [--follow]
-rewind versions <file>                 # 一个文件的全部版本
-rewind diff <when> [<when2>] [path]    # 两个时刻之间改了什么
-rewind cat <file> --at <when>          # 读取旧版本（也可直接读 <mnt>/.rewind/at/<when>/<file>）
+rewind mount <store> <mountpoint> [选项]      # 挂载（默认转入后台；成功后打印挂载点、仪表盘地址）
+    --http <addr>        仪表盘 / API 监听地址（默认 127.0.0.1:0，自动选端口）
+    --threads <n>        FUSE 事件循环线程数（默认 min(核数, 8)）
+    --guard <mode>       off | alert | freeze（默认）| rollback
+    --dashboard <file>   仪表盘页面（默认取可执行文件旁的 dashboard.html）
+    --commit-idle <ms>   写入停顿多久后自动提交为一个版本（默认 2000）
+    --cache-mb <n>       数据块缓存大小（默认 512）
+    --no-compress        不压缩
+    -f, --foreground     前台运行
+rewind umount <mountpoint>                    # 提交、落盘、卸载，并等守护进程退出
+
+# 以下命令在挂载点内执行（或用 --mount <dir> 指定挂载点）
+rewind status                                 # 容量、去重率、压缩率、版本数
+rewind log [path] [-n 30] [--actor X] [--since <when>] [--follow]
+rewind versions <file>                        # 一个文件的全部版本（已删除的文件也可以查）
+rewind diff <when> [<when2>] [path]           # 两个时刻之间改了什么
+rewind cat <file> --at <when>                 # 读取旧版本（也可直接读 <mnt>/.rewind/at/<when>/<file>）
 rewind restore <path> --at <when> [--dry-run]
-rewind undo --actor <PID|id> [--since <when>] [--dry-run]
-rewind run [--name NAME] -- <command…> # 把一条命令（如 AI Agent）作为“可撤销会话”运行，结束后打印改动清单
-rewind actors                          # 进程视角：谁改了什么
-rewind guard status | release <id> | rollback <id> | mode <mode>
-rewind tag <name>
-rewind gc --keep 7d
-rewind fsck <store>
+rewind undo --actor <X> [--since <when>] [--dry-run] [--no-tree]   # 只撤销某个进程（树）做的事
+rewind run [--name NAME] -- <command…>        # 把一条命令（如 AI Agent）作为“可撤销会话”运行，结束后打印改动清单
+rewind actors                                 # 进程视角：谁改了什么（进程树）
+rewind guard [status | release <id> | rollback <id> | mode <mode>]
+rewind tag [<name>]                           # 给现在打标签 / 列出标签
+rewind gc --keep <duration> [--dry-run]       # 只保留最近一段时间的历史，例如 --keep 7d
+rewind fsck [--quick]                         # 在线完整性检查；rewind fsck <store> 为离线检查（需先卸载）
+rewind dashboard                              # 打印仪表盘地址
+
+<when>   ：5m 30s 2h 1d | @1042 | 2026-12-01T16:00:00 | 16:30 | <标签名> | now
+--actor  ：<pid> | id:<编号> | <会话名或命令名>
+通用选项 ：--mount <dir>  --json（输出原始 JSON）  --no-color  --color
 ```
 
-挂载点内的“时间机器目录”（用普通 `ls` / `cat` / `diff` / `cp` 就能访问历史，无需专用工具）：
+挂载点内的“时间机器目录”（用普通 `ls` / `cat` / `diff` / `cp` 就能访问历史，无需专用工具）。
+`.rewind` 不出现在根目录的列表里（“隐身但可达”），这样 `cp -r`、`tar`、`find` 不会一头扎进历史：
 
 ```
 <mnt>/.rewind/at/5m/…            五分钟前的整棵树（只读）
 <mnt>/.rewind/at/@1042/…         第 1042 号操作之后的整棵树
 <mnt>/.rewind/at/2026-12-01T16:00:00/…
-<mnt>/.rewind/status   <mnt>/.rewind/log   <mnt>/.rewind/endpoint
+<mnt>/.rewind/at/<标签名>/…      打过标签的时刻（ls .rewind/at/ 只列出标签）
+<mnt>/.rewind/status   <mnt>/.rewind/log   <mnt>/.rewind/README
+<mnt>/.rewind/endpoint           一行文本：`http://127.0.0.1:<端口> token=<32 位十六进制>`（仅属主可读）
 ```
+
+### 6.1 守护进程的行为（评测与文档请以此为准）
+
+- **与内核协商的选项**：`default_permissions`、`noatime`；`FUSE_ATOMIC_O_TRUNC`、`FUSE_PARALLEL_DIROPS`、
+  `FUSE_AUTO_INVAL_DATA`、`FUSE_DO_READDIRPLUS` + `FUSE_READDIRPLUS_AUTO`、`FUSE_CACHE_SYMLINKS`；
+  `max_write` = `max_readahead` = 1 MiB，`max_background` = 64；每个线程一个克隆的 `/dev/fuse` 描述符（`clone_fd`）。
+  打开文件时返回 `FOPEN_KEEP_CACHE`；目录项与属性的缓存时间 60 s（历史视图 300 s）。
+- **不开 writeback cache**（有意为之）：开启后内核把自己当作文件大小与 mtime 的唯一权威，而 restore / undo
+  恰恰要在内核背后改文件；并且 WRITE 请求里的 pid 不再是真正的写入进程，进程级归因会失效。
+  代价是每个 `write()` 系统调用对应一次 FUSE 往返，小块写入较慢。
+- **不实现扩展属性**（返回 `ENOSYS`，内核此后不再询问）：否则每次 `write` 之前内核都要多发一次
+  `getxattr("security.capability")`。其它未实现：POSIX 文件锁交给内核本地处理；`fallocate` 只支持扩展文件；
+  `O_TMPFILE`、`copy_file_range`、`lseek(SEEK_HOLE/DATA)` 走内核的回退路径。
+- **什么时候产生一个版本**：`close()` 时同步提交（提交失败会通过 `close()` 的返回值报告）；`fsync()` 时提交并落盘；
+  写入停顿超过 `--commit-idle`（默认 2 s）时由后台线程提交；单个文件的未提交数据超过 64 MiB、或持续写入超过
+  30 s 时先提交一个中间版本（操作日志里带 `partial` 标志）。只做了 `O_TRUNC` 还没写数据的句柄（如 shell 的 `> file`）
+  延后到 `release` 或下一次写入时提交。需要“立刻看到全部已写入的数据”时，调用 API `daemon.flush`（返回 `head_seq`）。
+- **持久性**：`fsync` / `fsyncdir` 同步落盘（先数据段、后日志）；除此之外后台线程每秒做一次组提交。
+  崩溃后恢复出的状态一定是已提交历史的一个前缀，已 `fsync` 的数据不丢。
+- **进程归因**：处理变更请求时读取 `/proc/<pid>`（进程号、启动时间、父进程、会话、命令行），沿父进程链登记成进程树；
+  会话首进程（登录 shell）直接启动的每条命令是一个“作业”，`rewind run` 启动的会话也是一个作业。
+  Guardian 的评分与熔断、`undo --actor` 的默认范围都以作业 / 进程子树为单位。只读操作不登记操作者。
+- **仅实时模式提供的 API**：`daemon.flush {}` → `{ok, head_seq}`；`actor.adopt {pid, label?}` → `{id}`
+  （把一个正在运行的进程登记为操作者并设为作业的根，`rewind run` 用它）。
+- 数据目录同一时间只能被一个进程打开（`LOCK` 文件上的排他锁）。
 
 ## 7. 评测口径（文档 / PPT / 网页 / 视频引用同一份数据）
 
@@ -435,6 +484,13 @@ rewind fsck <store>
 - 压测并发度 ≤ 32 线程；不要长时间占满 CPU / 内存。
 
 ### 8.4 数字与事实
+
+- **关于 fuse-rs 与 fuser 的说法**：题目写的是 fuse-rs（zargony/fuse-rs，crates.io 上的 `fuse`）。我们用的 `fuser` 是从它 fork 出来、
+  持续维护的**社区延续分支**（其 README 原话：“originally forked from the `fuse` crate with the intention of continuing development”）。
+  原仓库并未声明弃用或指向 fuser，所以**不要写“官方继任”**，统一写“社区延续分支 / 继任分支”。
+- **相关工作要如实对比**：与我们最接近的有 Wayback（USENIX ATC'04，FUSE 上的写级版本化）、YoloFS（SOSP'26，内核模块）、
+  ContextFS / AgentVFS（FUSE + blake3 内容寻址 + 审计）、ShieldFS（ACSAC'16，检测后回滚）。定位与差别见 `background.md` 第 6 节的对比表，
+  不要宣称“首个 / 唯一”。
 
 - 性能、空间、检测效果等**一切数字**只来自 `bench/results/`（或自己实测且可复现并写明方法）。
   暂缺的一律写 `TODO(bench)`，并在汇报里集中列出，等 M4 后替换。不得编造，不得“估计”。

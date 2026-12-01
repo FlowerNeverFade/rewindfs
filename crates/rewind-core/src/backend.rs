@@ -227,7 +227,8 @@ impl Backend for FaultyBackend {
             Tick::Ok => data.len(),
             // 撕裂写：这次写入只落下去任意长度的一个前缀。
             Tick::Torn => (next_rand(&mut st.rng) % (data.len() as u64 + 1)) as usize,
-            Tick::Dropped => 0,
+            // 掉电之后的写入不留任何痕迹（连空文件都不会创建）。
+            Tick::Dropped => return Ok(st.files.get(name).map(|f| f.data.len() as u64).unwrap_or(0)),
         };
         let f = st.files.entry(name.to_string()).or_default();
         let off = f.data.len() as u64;

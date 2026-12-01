@@ -266,3 +266,43 @@ fn resolve_when_understands_many_notations() {
     assert!(fs.resolve_when("@999", now).is_err());
     assert!(fs.resolve_when("yesterday-ish", now).is_err());
 }
+
+/// 大文件分多次“中间提交”写完，只算一次保存；检查点重开（走重新统计）之后口径不变。
+#[test]
+fn partial_commits_count_as_one_save() {
+    use rewind_core::wbuf::WriteBuf;
+    let be = Arc::new(MemBackend::new());
+    let mut fs = Fs::open(be.clone(), small_chunk_opts(), T0).unwrap();
+    let ctx = Ctx::new(T0, 0);
+    let piece = vec![7u8; 100_000];
+    // 把 n 段数据依次提交：除最后一段外都是“缓冲超限”的中间提交，后续各段带“延续”标志。
+    let write_in_pieces = |fs: &mut Fs, name: &[u8], n: usize, last_is_partial: bool| -> Ino {
+        let ino = fs.create(&ctx, ROOT_INO, name, Kind::File, 0o644, 0, None).unwrap();
+        let mut off = 0u64;
+        for i in 0..n {
+            let mut wb = WriteBuf::new(off);
+            wb.write(off, &piece);
+            off += piece.len() as u64;
+            let mut flags = if i > 0 { FLAG_CONT } else { 0 };
+            if i + 1 < n || last_is_partial {
+                flags |= FLAG_PARTIAL;
+            }
+            fs.commit_buf(&ctx, ino, &wb, flags).unwrap();
+        }
+        ino
+    };
+    write_in_pieces(&mut fs, b"big", 5, false);
+    assert_eq!(fs.state().history_bytes, 500_000, "five flushes of one save count once");
+    // 恰好写满缓冲就关闭：最后一个版本虽然是中间提交，仍然是这次保存的结果。
+    let ino2 = write_in_pieces(&mut fs, b"big2", 3, true);
+    assert_eq!(fs.state().history_bytes, 800_000);
+    // 之后的一次普通改写是新的一次保存。
+    fs.write_at(&ctx, ino2, 0, b"edit").unwrap();
+    assert_eq!(fs.state().history_bytes, 1_100_000);
+    // 每个中间版本仍然是真实存在、可以回去的版本。
+    assert_eq!(fs.state().inode(ino2).unwrap().versions.len(), 5);
+    fs.checkpoint().unwrap();
+    drop(fs);
+    let fs = Fs::open(be, small_chunk_opts(), T0).unwrap();
+    assert_eq!(fs.state().history_bytes, 1_100_000, "recomputed total must match the incremental one");
+}

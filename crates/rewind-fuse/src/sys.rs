@@ -1,0 +1,219 @@
+//! 与操作系统打交道的薄封装：系统调用、`/proc`、时间。
+//!
+//! 整个 `rewind-fuse` 里的 `unsafe` 都集中在这个文件里，每一处都只是对一个 libc 调用的直接包装。
+
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ns() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i64,
+        Err(e) => -(e.duration().as_nanos() as i64),
+    }
+}
+
+pub fn getuid() -> u32 {
+    // SAFETY: getuid / getgid 没有参数，也不会失败。
+    unsafe { libc::getuid() }
+}
+pub fn getgid() -> u32 {
+    // SAFETY: 同上。
+    unsafe { libc::getgid() }
+}
+pub fn getpid() -> u32 {
+    std::process::id()
+}
+
+/// 本地时区相对 UTC 的偏移（秒）。
+pub fn tz_offset_secs() -> i32 {
+    let t = (now_ns() / 1_000_000_000) as libc::time_t;
+    // SAFETY: tm 是在栈上清零的普通结构体，localtime_r 只会写它。
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i32
+    }
+}
+
+/// 把秒级时间戳格式化成本地时间 `YYYY-MM-DD HH:MM:SS`。
+pub fn fmt_local(secs: i64, with_date: bool) -> String {
+    let t = secs as libc::time_t;
+    // SAFETY: 同 tz_offset_secs。
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    if with_date {
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    } else {
+        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    }
+}
+
+/// 128 位随机令牌（十六进制）。
+pub fn random_token() -> String {
+    let mut buf = [0u8; 16];
+    if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
+        // 退路：时间与 pid 混合（只用于本机回环上的访问令牌）。
+        let seed = now_ns() as u128 ^ ((getpid() as u128) << 64);
+        buf = seed.to_le_bytes();
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 对数据目录加排他锁，防止同一个仓库被挂载两次。返回的文件要一直持有。
+pub fn lock_store(dir: &Path) -> io::Result<File> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("LOCK"))?;
+    // SAFETY: fd 来自刚打开的文件；flock 不涉及内存。
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, "store is in use by another rewind process"));
+    }
+    Ok(f)
+}
+
+/// 底层文件系统的空间情况：(总块数, 空闲块数, 可用块数, 块大小)。
+pub fn statvfs(path: &Path) -> Option<(u64, u64, u64, u64)> {
+    let c = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: c 是以 NUL 结尾的有效路径；st 由 statvfs 填写。
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        Some((st.f_blocks as u64, st.f_bfree as u64, st.f_bavail as u64, st.f_frsize as u64))
+    }
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_sig: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// 安装 SIGINT / SIGTERM 处理函数：只置一个标志位，由专门的线程去卸载。
+pub fn install_stop_signals() {
+    // SAFETY: 处理函数只做一次原子写，是异步信号安全的。
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as usize);
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize);
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+pub fn stop_requested() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// 守护进程化：fork 出子进程在后台运行，父进程等待子进程报告“挂载成功 / 失败”。
+///
+/// 必须在创建任何线程之前调用。在子进程里返回 `Some(通知父进程用的管道)`；
+/// 父进程不会从这个函数返回（它在子进程报告后直接退出）。
+pub fn daemonize(log_path: &Path) -> io::Result<Option<File>> {
+    let mut fds = [0 as RawFd; 2];
+    // SAFETY: fds 是长度为 2 的数组，pipe 只会写这两个元素。
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: 此时进程还是单线程的，fork 之后父子各自继续执行是安全的。
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid > 0 {
+        // 父进程：等子进程的消息。
+        // SAFETY: fds 是 pipe 刚返回的两个有效描述符，各自只被接管一次。
+        let (mut rd, wr) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+        drop(wr);
+        let mut msg = String::new();
+        let _ = rd.read_to_string(&mut msg);
+        if let Some(rest) = msg.strip_prefix("ok\n") {
+            print!("{rest}");
+            let _ = io::stdout().flush();
+            std::process::exit(0);
+        }
+        eprint!("{}", if msg.is_empty() { "rewind: daemon exited before the filesystem was mounted (see the log)\n" } else { &msg });
+        std::process::exit(1);
+    }
+    // 子进程：脱离终端，标准输入输出改到日志文件。
+    // SAFETY: 以下都是对当前进程自身描述符的常规操作。
+    unsafe {
+        libc::close(fds[0]);
+        libc::setsid();
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        if devnull >= 0 {
+            libc::dup2(devnull, 0);
+            libc::close(devnull);
+        }
+    }
+    if let Ok(log) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
+        // SAFETY: log 是有效的描述符；dup2 之后 1 / 2 指向日志文件。
+        unsafe {
+            libc::dup2(log.as_raw_fd(), 1);
+            libc::dup2(log.as_raw_fd(), 2);
+        }
+    }
+    // SAFETY: fds[1] 是管道的写端，只在这里被接管一次。
+    Ok(Some(unsafe { File::from_raw_fd(fds[1]) }))
+}
+
+// ───────────────────────────── /proc ─────────────────────────────
+
+#[derive(Clone, Debug, Default)]
+pub struct ProcInfo {
+    pub ppid: u32,
+    pub session: u32,
+    /// 进程启动时间（自开机起的时钟滴答数），与 pid 一起唯一标识一个进程。
+    pub starttime: u64,
+    pub comm: String,
+}
+
+/// 线程号 → 进程号（`/proc/<tid>/status` 的 `Tgid:`）。
+pub fn tgid_of(tid: u32) -> Option<u32> {
+    let s = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    s.lines().find_map(|l| l.strip_prefix("Tgid:")).and_then(|v| v.trim().parse().ok())
+}
+
+/// 读取 `/proc/<pid>/stat`。comm 可能含有空格和括号，所以以最后一个 `)` 为界。
+pub fn proc_info(pid: u32) -> Option<ProcInfo> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = s.find('(')?;
+    let close = s.rfind(')')?;
+    let comm = s.get(open + 1..close)?.to_string();
+    let rest: Vec<&str> = s.get(close + 2..)?.split_ascii_whitespace().collect();
+    // rest[0] = state, [1] = ppid, [2] = pgrp, [3] = session, …, [19] = starttime（第 22 个字段）
+    Some(ProcInfo { ppid: rest.get(1)?.parse().ok()?, session: rest.get(3)?.parse().ok()?, starttime: rest.get(19)?.parse().ok()?, comm })
+}
+
+pub fn proc_exe(pid: u32) -> String {
+    std::fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+pub fn proc_cmdline(pid: u32) -> String {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let parts: Vec<String> = raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+    parts.join(" ")
+}
+
+/// 进程启动的墙上时间（毫秒）：开机时间 + 启动滴答数 / 每秒滴答数。
+pub fn proc_start_ms(starttime: u64) -> i64 {
+    static BOOT: std::sync::OnceLock<(i64, i64)> = std::sync::OnceLock::new();
+    let (btime, hz) = *BOOT.get_or_init(|| {
+        let btime = std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ").and_then(|v| v.trim().parse::<i64>().ok())))
+            .unwrap_or(0);
+        // SAFETY: sysconf 没有内存方面的前置条件。
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as i64;
+        (btime, if hz > 0 { hz } else { 100 })
+    });
+    btime * 1000 + starttime as i64 * 1000 / hz
+}

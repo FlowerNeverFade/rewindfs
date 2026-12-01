@@ -25,9 +25,51 @@ use crate::entropy::Histogram;
 use crate::state::{ChunkRef, Region};
 use crate::types::*;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// 整块缓冲的容量：恰好一个逻辑区。
+const BLOCK: usize = crate::REGION_SIZE;
+/// 脏区间长到这么大，就换用（可复用的）整块缓冲。
+const BIG_EXTENT: usize = 256 << 10;
+/// 复用池最多留多少块（浏览器里内存金贵，少留）。
+const POOL_MAX: usize = if cfg!(target_arch = "wasm32") { 2 } else { 32 };
+
+/// 整块缓冲的复用池。
+///
+/// 连续写大文件时，写缓冲每提交一轮就整体丢弃、再重新长出来。如果每次都向操作系统要新内存，
+/// 每个 4 KiB 页都要经历一次缺页中断和清零 —— 实测这比拷贝数据本身还慢得多。
+/// 把用过的整块缓冲留下来复用，这部分开销就消失了。
+static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+fn pool_take() -> Vec<u8> {
+    let reused = POOL.lock().ok().and_then(|mut p| p.pop());
+    reused.unwrap_or_else(|| Vec::with_capacity(BLOCK))
+}
+
+fn pool_give(mut v: Vec<u8>) {
+    if v.capacity() == BLOCK {
+        v.clear();
+        if let Ok(mut p) = POOL.lock() {
+            if p.len() < POOL_MAX {
+                p.push(v);
+            }
+        }
+    }
+}
+
+/// 把复用池收缩到至多 `keep` 块（空闲时由宿主调用，把内存还给操作系统）。
+pub fn pool_trim(keep: usize) {
+    if let Ok(mut p) = POOL.lock() {
+        p.truncate(keep);
+        p.shrink_to_fit();
+    }
+}
 
 /// 一个 inode 尚未提交的修改。
+///
+/// 脏数据存成一组互不重叠的区间，并且**区间不跨越逻辑区边界**（每 4 MiB 一个区）：
+/// 提交时每个区恰好对应自己的那几段数据，被整段写满的区可以零拷贝地直接分块；
+/// 长大了的区间住进一块可复用的整块缓冲（见 [`POOL`]），之后在本区内追加不再重新分配。
 pub struct WriteBuf {
     /// 缓冲建立时已提交版本的大小。
     pub base_size: u64,
@@ -40,10 +82,24 @@ pub struct WriteBuf {
     /// 累计写入的字节数（重复覆盖也计入）。
     pub written: u64,
     hist: Histogram,
+    /// 区间对齐的粒度（测试里会用很小的值，把区边界上的拆分与合并反复演练）。
+    region: u64,
+}
+
+impl Drop for WriteBuf {
+    fn drop(&mut self) {
+        for (_, v) in std::mem::take(&mut self.extents) {
+            pool_give(v);
+        }
+    }
 }
 
 impl WriteBuf {
     pub fn new(base_size: u64) -> WriteBuf {
+        WriteBuf::with_region(base_size, crate::REGION_SIZE as u64)
+    }
+
+    pub fn with_region(base_size: u64, region: u64) -> WriteBuf {
         WriteBuf {
             base_size,
             size: base_size,
@@ -52,6 +108,7 @@ impl WriteBuf {
             dirty_bytes: 0,
             written: 0,
             hist: Histogram::new(),
+            region: region.clamp(1, BLOCK as u64),
         }
     }
 
@@ -69,22 +126,36 @@ impl WriteBuf {
         (self.hist.total() > 0).then(|| self.hist.entropy())
     }
 
-    /// 写入 `[off, off+len)`，与已有脏区间合并。顺序追加写是 O(len) 的。
+    /// 写入 `[off, off+len)`，与同一个逻辑区内已有的脏区间合并。顺序追加写是 O(len) 的。
     pub fn write(&mut self, off: u64, data: &[u8]) {
         if data.is_empty() {
             return;
         }
         self.hist.add(data);
         self.written += data.len() as u64;
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let o = off + pos as u64;
+            let region_start = o / self.region * self.region;
+            let region_end = region_start + self.region;
+            let n = (data.len() - pos).min((region_end - o) as usize);
+            self.write_piece(o, &data[pos..pos + n], region_start, region_end);
+            pos += n;
+        }
+        self.size = self.size.max(off + data.len() as u64);
+    }
+
+    /// 写入完全落在逻辑区 `[region_start, region_end)` 之内的一段。
+    fn write_piece(&mut self, off: u64, data: &[u8], region_start: u64, region_end: u64) {
         let end = off + data.len() as u64;
-        // 起点之前、与本次写入相接或重叠的那个区间（如果有）。
+        // 起点之前、与本次写入相接或重叠的那个区间（如果有，且在同一个区内）。
         let mut start = off;
-        if let Some((&s, v)) = self.extents.range(..=off).next_back() {
+        if let Some((&s, v)) = self.extents.range(region_start..=off).next_back() {
             if s + v.len() as u64 >= off {
                 start = s;
             }
         }
-        let keys: Vec<u64> = self.extents.range(start..=end).map(|(k, _)| *k).collect();
+        let keys: Vec<u64> = self.extents.range(start..=end).map(|(k, _)| *k).filter(|k| *k < region_end).collect();
         let mut buf: Vec<u8> = Vec::new();
         let mut first = true;
         for k in keys {
@@ -98,27 +169,42 @@ impl WriteBuf {
                     buf[rel..rel + data.len()].copy_from_slice(data);
                 } else {
                     buf.truncate(rel);
+                    Self::make_room(&mut buf, data.len());
                     buf.extend_from_slice(data);
                 }
             } else {
                 if first {
+                    Self::make_room(&mut buf, data.len());
                     buf.extend_from_slice(data);
                 }
                 // 后续区间：只保留超出当前末尾的部分。
                 let cur_end = start + buf.len() as u64;
                 let v_end = k + v.len() as u64;
                 if v_end > cur_end {
-                    buf.extend_from_slice(&v[(cur_end - k) as usize..]);
+                    let tail = &v[(cur_end - k) as usize..];
+                    Self::make_room(&mut buf, tail.len());
+                    buf.extend_from_slice(tail);
                 }
+                pool_give(v);
             }
             first = false;
         }
         if first {
+            Self::make_room(&mut buf, data.len());
             buf.extend_from_slice(data);
         }
         self.dirty_bytes += buf.len();
         self.extents.insert(start, buf);
-        self.size = self.size.max(end);
+    }
+
+    /// 区间要长大、而且已经够大时，搬进一块整块缓冲：此后在本区内怎么追加都不必再重新分配。
+    fn make_room(buf: &mut Vec<u8>, additional: usize) {
+        let need = buf.len() + additional;
+        if need > buf.capacity() && (BIG_EXTENT..=BLOCK).contains(&need) {
+            let mut big = pool_take();
+            big.extend_from_slice(buf);
+            *buf = big;
+        }
     }
 
     pub fn truncate(&mut self, size: u64) {
@@ -127,6 +213,7 @@ impl WriteBuf {
             for k in drop {
                 let v = self.extents.remove(&k).unwrap();
                 self.dirty_bytes -= v.len();
+                pool_give(v);
             }
             if let Some((&s, v)) = self.extents.range_mut(..size).next_back() {
                 let keep = (size - s) as usize;
@@ -197,7 +284,7 @@ pub fn rechunk_region(
     dirty: &[(u32, &[u8])],
     new_len: u32,
     params: &ChunkParams,
-    fetch: &dyn Fn(&Hash) -> Result<Arc<[u8]>>,
+    fetch: &dyn Fn(&Hash) -> Result<Arc<Vec<u8>>>,
     emit: &mut dyn FnMut(Hash, &[u8]),
 ) -> Result<(Vec<ChunkRef>, u64)> {
     let empty: [ChunkRef; 0] = [];
@@ -357,7 +444,9 @@ mod tests {
                         rng.bytes(n)
                     };
             let mut model = base.clone();
-            let mut wb = WriteBuf::new(base.len() as u64);
+            // 区的粒度在“很小”和“默认”之间轮换，把区边界上的拆分与合并反复演练。
+            let region = [512u64, 4096, 1 << 22][round % 3];
+            let mut wb = WriteBuf::with_region(base.len() as u64, region);
             for _ in 0..rng.below(12) {
                 if rng.below(5) == 0 {
                     let n = rng.below(8000) as usize;
@@ -383,14 +472,17 @@ mod tests {
                     })
                     .unwrap();
                 assert_eq!(got, model, "round {round}");
-                // 区间互不重叠也不相接。
-                let mut prev_end = None;
+                // 区间互不重叠；同一个区内也不相接；任何区间都不跨区。
+                let mut prev_end: Option<u64> = None;
                 let mut total = 0;
                 for (s, d) in wb.extents_in(0, u64::MAX) {
-                    if let Some(e) = prev_end {
-                        assert!(s > e, "extents must be coalesced");
+                    let e = s + d.len() as u64;
+                    assert_eq!(s / region, (e - 1) / region, "an extent must stay inside one region");
+                    if let Some(p) = prev_end {
+                        assert!(s >= p, "extents must not overlap");
+                        assert!(s > p || s % region == 0, "extents inside a region must be coalesced");
                     }
-                    prev_end = Some(s + d.len() as u64);
+                    prev_end = Some(e);
                     total += d.len();
                 }
                 assert_eq!(total, wb.dirty_bytes());
@@ -405,7 +497,7 @@ mod tests {
         let region_cap = 200_000u32;
         let mut rng = Rng(0xDEAD_BEEF_CAFE_F00D);
         for round in 0..150 {
-            let mut store: HashMap<Hash, Arc<[u8]>> = HashMap::new();
+            let mut store: HashMap<Hash, Arc<Vec<u8>>> = HashMap::new();
             let mut model: Vec<u8> = Vec::new(); // 区的逻辑内容（长度 = 区长）
             let mut region: Option<Arc<Region>> = None;
             for step in 0..10 {
@@ -488,7 +580,7 @@ mod tests {
         let params = ChunkParams::DEFAULT;
         let mut rng = Rng(42);
         let content = rng.bytes(3 << 20);
-        let mut store: HashMap<Hash, Arc<[u8]>> = HashMap::new();
+        let mut store: HashMap<Hash, Arc<Vec<u8>>> = HashMap::new();
         let mut put = |h: Hash, d: &[u8]| {
             store.insert(h, d.to_vec().into());
         };

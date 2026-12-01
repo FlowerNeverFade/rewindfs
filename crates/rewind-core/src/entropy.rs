@@ -9,11 +9,12 @@
 pub struct Histogram {
     counts: [u64; 256],
     total: u64,
+    rng: u64,
 }
 
 impl Default for Histogram {
     fn default() -> Self {
-        Histogram { counts: [0; 256], total: 0 }
+        Histogram { counts: [0; 256], total: 0, rng: 0x9E37_79B9_7F4A_7C15 }
     }
 }
 
@@ -21,21 +22,31 @@ impl Histogram {
     pub fn new() -> Histogram {
         Histogram::default()
     }
-    /// 累加一段数据。很长的数据做等距采样（每 1 MiB 取前 64 KiB），
-    /// 熵估计只需要足够的样本，不需要逐字节扫完。
+    /// 累加一段数据。较长的数据做抽样：每 32 KiB 的窗口里随机取 4 KiB。
+    ///
+    /// 熵是统计量，估计它只需要足够多的样本，不需要逐字节扫完（写路径上这能省下可观的 CPU）；
+    /// 取样位置由一个小的伪随机数发生器决定，而不是固定步长，
+    /// 以免与按固定周期交替的内容“对齐”而失真。
     pub fn add(&mut self, data: &[u8]) {
-        const FULL_LIMIT: usize = 4 << 20;
-        const STRIDE: usize = 1 << 20;
-        const SAMPLE: usize = 64 << 10;
+        const FULL_LIMIT: usize = 64 << 10;
+        const WINDOW: usize = 32 << 10;
+        const SAMPLE: usize = 4 << 10;
         if data.len() <= FULL_LIMIT {
-            self.add_all(data);
-        } else {
-            let mut pos = 0;
-            while pos < data.len() {
-                let end = (pos + SAMPLE).min(data.len());
-                self.add_all(&data[pos..end]);
-                pos += STRIDE;
+            return self.add_all(data);
+        }
+        let mut pos = 0;
+        while pos < data.len() {
+            let win = WINDOW.min(data.len() - pos);
+            if win <= SAMPLE {
+                self.add_all(&data[pos..pos + win]);
+            } else {
+                self.rng ^= self.rng << 13;
+                self.rng ^= self.rng >> 7;
+                self.rng ^= self.rng << 17;
+                let at = pos + (self.rng % (win - SAMPLE + 1) as u64) as usize;
+                self.add_all(&data[at..at + SAMPLE]);
             }
+            pos += WINDOW;
         }
     }
     fn add_all(&mut self, data: &[u8]) {

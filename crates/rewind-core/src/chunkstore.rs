@@ -95,6 +95,26 @@ pub struct GcStats {
     pub segments_removed: u32,
 }
 
+/// 正在组装的一批记录（见 [`ChunkStore::batch_add`]）。
+///
+/// 新块在这里被直接编码成落盘格式。数据从调用方的缓冲到磁盘只在用户态拷贝这一次，
+/// 之后整批用一次写入追加进段文件。
+pub struct Batch {
+    buf: Vec<u8>,
+    metas: Vec<BatchMeta>,
+    seen: HashMapByHash<()>,
+    scratch: Vec<u8>,
+    compress: bool,
+}
+
+struct BatchMeta {
+    hash: Hash,
+    payload_off: usize,
+    stored_len: u32,
+    raw_len: u32,
+    codec: u8,
+}
+
 pub struct ChunkStore {
     backend: Arc<dyn Backend>,
     opts: StoreOptions,
@@ -270,65 +290,88 @@ impl ChunkStore {
         self.locate(hash).map(|l| l.stored_len + REC_HEADER as u32)
     }
 
-    /// 写入一批块。已存在的块自动跳过（去重），返回真正新增的数量。
+    /// 新建一个批次。`try_compress = false` 用于已知不可压缩的数据（省掉一次徒劳的压缩尝试）。
+    pub fn batch(&self, try_compress: bool) -> Batch {
+        Batch { buf: Vec::new(), metas: Vec::new(), seen: HashMapByHash::default(), scratch: Vec::new(), compress: self.opts.compress && try_compress }
+    }
+
+    /// 往批次里加一个块。仓库里已有（或本批次里已有）的块直接跳过 —— **去重就发生在这里**。
+    /// 新块被直接编码成落盘格式：记录头 + （LZ4 压缩后的 / 原样的）负载。
+    pub fn batch_add(&self, b: &mut Batch, hash: Hash, raw: &[u8]) {
+        if self.contains(&hash) || b.seen.insert(hash, ()).is_some() {
+            return;
+        }
+        let head = b.buf.len();
+        b.buf.resize(head + REC_HEADER, 0);
+        let mut codec = CODEC_RAW;
+        if b.compress && raw.len() >= 64 {
+            let max = lz4_flex::block::get_maximum_output_size(raw.len());
+            if b.scratch.len() < max {
+                b.scratch.resize(max, 0);
+            }
+            if let Ok(n) = lz4_flex::block::compress_into(raw, &mut b.scratch) {
+                // 压不动（省不到 1/16）就原样存，读的时候少一次解压。
+                if n + raw.len() / 16 < raw.len() {
+                    b.buf.extend_from_slice(&b.scratch[..n]);
+                    codec = CODEC_LZ4;
+                }
+            }
+        }
+        if codec == CODEC_RAW {
+            b.buf.extend_from_slice(raw);
+        }
+        let stored_len = (b.buf.len() - head - REC_HEADER) as u32;
+        let crc = crc32fast::hash(&b.buf[head + REC_HEADER..]);
+        let h = &mut b.buf[head..head + REC_HEADER];
+        h[0] = REC_MAGIC;
+        h[1] = codec;
+        h[2..6].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        h[6..10].copy_from_slice(&stored_len.to_le_bytes());
+        h[10..14].copy_from_slice(&crc.to_le_bytes());
+        h[14..46].copy_from_slice(&hash.0);
+        b.metas.push(BatchMeta { hash, payload_off: head + REC_HEADER, stored_len, raw_len: raw.len() as u32, codec });
+    }
+
+    /// 把一个批次追加进段文件并登记进索引。整条写入流水线里只有这一步需要互斥。
     ///
-    /// 压缩在锁外完成；只有“追加进段文件 + 更新索引”在写者锁内。
-    pub fn put_batch(&self, items: &[(Hash, &[u8])]) -> Result<PutStats> {
+    /// 两个线程同时写入同一个新块时，它可能在段文件里出现两次；索引只认第一份，
+    /// 多出来的那份是无害的死数据，留给段清理去回收。
+    pub fn batch_commit(&self, b: Batch) -> Result<PutStats> {
         let mut stats = PutStats::default();
-        // 第一步（无锁）：过滤掉已有的块，压缩剩下的。
-        let mut pending: Vec<(Hash, u8, u32, Vec<u8>)> = Vec::new();
-        let mut seen: HashMapByHash<()> = HashMapByHash::default();
-        for (hash, raw) in items {
-            if seen.insert(*hash, ()).is_some() || self.contains(hash) {
-                continue;
-            }
-            let (codec, payload) = self.encode(raw);
-            pending.push((*hash, codec, raw.len() as u32, payload));
-        }
-        if pending.is_empty() {
+        if b.metas.is_empty() {
             return Ok(stats);
         }
-        // 第二步（写者锁内）：再查一次索引（别的线程可能刚写过同一块），然后一次性追加。
         let mut w = self.writer.lock().unwrap();
-        let mut buf: Vec<u8> = Vec::new();
-        if w.len == 0 {
-            buf.extend_from_slice(SEG_MAGIC);
-        }
-        let mut locs: Vec<(Hash, u64, u32, u32, u8)> = Vec::new(); // off 相对 buf 起点
-        for (hash, codec, raw_len, payload) in &pending {
-            if self.contains(hash) {
-                continue;
-            }
-            buf.push(REC_MAGIC);
-            buf.push(*codec);
-            buf.extend_from_slice(&raw_len.to_le_bytes());
-            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            buf.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
-            buf.extend_from_slice(&hash.0);
-            locs.push((*hash, buf.len() as u64, payload.len() as u32, *raw_len, *codec));
-            buf.extend_from_slice(payload);
-        }
-        if locs.is_empty() {
-            return Ok(stats);
-        }
         let seg = w.seg;
-        let base = self.backend.append(&seg_name(seg), &buf)?;
-        debug_assert_eq!(base, w.len);
-        w.len = base + buf.len() as u64;
+        let name = seg_name(seg);
+        if w.len == 0 {
+            self.backend.append(&name, SEG_MAGIC)?;
+        }
+        let base = self.backend.append(&name, &b.buf)?;
+        w.len = base + b.buf.len() as u64;
         w.unsynced = true;
-        for (hash, rel, stored_len, raw_len, codec) in locs {
-            let off = base + rel;
-            if self.index_insert(hash, Loc { seg, off, stored_len, raw_len, codec }) {
+        for m in &b.metas {
+            let off = base + m.payload_off as u64;
+            if self.index_insert(m.hash, Loc { seg, off, stored_len: m.stored_len, raw_len: m.raw_len, codec: m.codec }) {
                 stats.new_chunks += 1;
-                stats.new_raw_bytes += raw_len as u64;
-                stats.new_stored_bytes += stored_len as u64 + REC_HEADER as u64;
+                stats.new_raw_bytes += m.raw_len as u64;
+                stats.new_stored_bytes += m.stored_len as u64 + REC_HEADER as u64;
             }
-            w.entries.push(IdxEntry { hash, off, stored_len, raw_len, codec });
+            w.entries.push(IdxEntry { hash: m.hash, off, stored_len: m.stored_len, raw_len: m.raw_len, codec: m.codec });
         }
         if w.len >= self.opts.segment_max {
             self.seal(&mut w)?;
         }
         Ok(stats)
+    }
+
+    /// 写入一批块。已存在的块自动跳过（去重），返回真正新增的数量。
+    pub fn put_batch(&self, items: &[(Hash, &[u8])]) -> Result<PutStats> {
+        let mut b = self.batch(true);
+        for (hash, raw) in items {
+            self.batch_add(&mut b, *hash, raw);
+        }
+        self.batch_commit(b)
     }
 
     /// 封存当前段：落盘、写旁路索引、切到下一个段。
@@ -343,17 +386,6 @@ impl ChunkStore {
         w.unsynced = false;
         w.entries.clear();
         Ok(())
-    }
-
-    fn encode(&self, raw: &[u8]) -> (u8, Vec<u8>) {
-        if self.opts.compress && raw.len() >= 64 {
-            let c = lz4_flex::block::compress(raw);
-            // 压不动（省不到 1/16）就原样存，读的时候少一次解压。
-            if c.len() + raw.len() / 16 < raw.len() {
-                return (CODEC_LZ4, c);
-            }
-        }
-        (CODEC_RAW, raw.to_vec())
     }
 
     fn read_payload(&self, loc: &Loc) -> Result<Vec<u8>> {
@@ -376,7 +408,7 @@ impl ChunkStore {
     }
 
     /// 读取一个块（解压后的原始内容）。先查缓存，未命中则读盘、校验 CRC、解压。
-    pub fn get(&self, hash: &Hash) -> Result<Arc<[u8]>> {
+    pub fn get(&self, hash: &Hash) -> Result<Arc<Vec<u8>>> {
         let cs = &self.cache[hash.0[30] as usize % CACHE_SHARDS];
         if let Some(d) = cs.lock().unwrap().get(hash) {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -390,7 +422,7 @@ impl ChunkStore {
         // 记录头里存了 CRC，但为了少一次读盘，这里校验的是“解压能否成功 + 长度”；
         // 对未压缩的块，重新读头校验 CRC 的代价和收益不成比例，交给 fsck。
         let raw = self.decode(hash, &loc, payload)?;
-        let data: Arc<[u8]> = raw.into();
+        let data: Arc<Vec<u8>> = raw.into();
         cs.lock().unwrap().insert(*hash, data.clone());
         Ok(data)
     }
@@ -536,7 +568,7 @@ impl ChunkStore {
 
 struct Slot {
     hash: Hash,
-    data: Option<Arc<[u8]>>,
+    data: Option<Arc<Vec<u8>>>,
     referenced: bool,
 }
 
@@ -555,12 +587,12 @@ impl CacheShard {
     fn new(cap: usize) -> CacheShard {
         CacheShard { map: HashMapByHash::default(), slots: Vec::new(), free: Vec::new(), hand: 0, bytes: 0, cap }
     }
-    fn get(&mut self, hash: &Hash) -> Option<Arc<[u8]>> {
+    fn get(&mut self, hash: &Hash) -> Option<Arc<Vec<u8>>> {
         let i = *self.map.get(hash)?;
         self.slots[i].referenced = true;
         self.slots[i].data.clone()
     }
-    fn insert(&mut self, hash: Hash, data: Arc<[u8]>) {
+    fn insert(&mut self, hash: Hash, data: Arc<Vec<u8>>) {
         let len = data.len();
         if len > self.cap || self.map.contains_key(&hash) {
             return;
@@ -700,7 +732,7 @@ mod tests {
     fn clock_cache_evicts_within_budget() {
         let mut c = CacheShard::new(10_000);
         for i in 0..100u32 {
-            let d: Arc<[u8]> = vec![i as u8; 1000].into();
+            let d: Arc<Vec<u8>> = vec![i as u8; 1000].into();
             c.insert(Hash::of(&i.to_le_bytes()), d);
             assert!(c.bytes <= 10_000);
         }

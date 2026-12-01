@@ -188,17 +188,16 @@ impl Fs {
             StoreOptions { compress: opts.compress, segment_max: opts.segment_max, cache_bytes: opts.cache_bytes },
         )?;
         let objects = backend.list()?;
-        let epoch = objects
-            .iter()
-            .filter_map(|(n, _)| {
-                journal::parse_epoch(n, "journal-", ".log").or_else(|| journal::parse_epoch(n, "checkpoint-", ".ckpt"))
-            })
-            .max()
-            .unwrap_or(0);
+        // 选定要采用的 epoch。一个 epoch 可用的条件是：有它的检查点，或者它是最初的那份日志
+        // （里面有创世记录）。“只有日志、没有检查点”的更高 epoch 是切换检查点时中断留下的空壳，
+        // 绝不能采用 —— 否则会把一个有数据的仓库当成空的。
+        let journals: Vec<u32> = objects.iter().filter_map(|(n, _)| journal::parse_epoch(n, "journal-", ".log")).collect();
+        let ckpts: Vec<u32> = objects.iter().filter_map(|(n, _)| journal::parse_epoch(n, "checkpoint-", ".ckpt")).collect();
+        let epoch = ckpts.iter().max().copied().or_else(|| journals.iter().min().copied()).unwrap_or(0);
         let mut guard = Guardian::new(opts.guard_mode, opts.guard);
         let mut opts = opts;
         let mut st: Option<State> = None;
-        if objects.iter().any(|(n, _)| *n == journal::checkpoint_name(epoch)) {
+        if ckpts.contains(&epoch) {
             let (state, chunk, alerts) = crate::gc::load_checkpoint(&*backend, epoch)?;
             st = Some(state);
             opts.chunk = chunk;
@@ -247,21 +246,29 @@ impl Fs {
             }
             valid_len = ends[i];
         }
-        // 检查点切换中途崩溃可能留下上一代的日志 / 检查点：它们已被新检查点完全取代。
-        for (name, _) in &objects {
-            let old = journal::parse_epoch(name, "journal-", ".log").or_else(|| journal::parse_epoch(name, "checkpoint-", ".ckpt"));
-            if old.is_some_and(|e| e < epoch) {
-                backend.remove(name)?;
-            }
-        }
         let (st, journal) = match st {
             Some(st) => (st, Journal::open(backend.clone(), epoch, valid_len)?),
             None => {
+                // 读不出创世记录。只有全新的（空的）数据目录才允许初始化；
+                // 已经有数据的仓库宁可报错，也不能悄悄当成空的重新开始。
+                if objects.iter().any(|(n, _)| n.starts_with("chunks-") || n.starts_with("checkpoint-")) {
+                    return Err(FsError::with(Errno::EIO, "store contains data but its journal has no genesis record; refusing to re-initialize it"));
+                }
                 let mut j = Journal::open(backend.clone(), epoch, 0)?;
                 j.append(&journal::genesis(now, opts.root_uid, opts.root_gid, &opts.chunk))?;
+                // 创世记录先落盘，再允许写入任何数据。
+                j.sync()?;
                 (State::new(now, opts.root_uid, opts.root_gid), j)
             }
         };
+        // 状态已经成功恢复，现在才清理不属于当前 epoch 的日志 / 检查点：
+        // 更早的已被当前检查点完全取代，更晚的是中断的切换留下的空壳。
+        for (name, _) in &objects {
+            let e = journal::parse_epoch(name, "journal-", ".log").or_else(|| journal::parse_epoch(name, "checkpoint-", ".ckpt"));
+            if e.is_some_and(|e| e != epoch) {
+                backend.remove(name)?;
+            }
+        }
         Ok(Fs { st, store, backend, journal, opts, guard, failed: None, inval: Vec::new(), pending_rollback: None })
     }
 
@@ -295,7 +302,8 @@ impl Fs {
         self.journal.sync()
     }
 
-    pub(crate) fn check_write(&self, ctx: &Ctx) -> Result<()> {
+    /// 这个操作者现在是否允许修改文件系统（文件系统未转只读、所在作业未被 Guardian 熔断）。
+    pub fn check_write(&self, ctx: &Ctx) -> Result<()> {
         if let Some(msg) = &self.failed {
             return Err(FsError::with(Errno::EROFS, format!("filesystem is read-only after an I/O error: {msg}")));
         }
@@ -418,28 +426,38 @@ impl Fs {
 
     pub(crate) fn read_map(&self, map: &FileMap, off: u64, buf: &mut [u8]) -> Result<()> {
         const R: u64 = REGION_SIZE as u64;
-        buf.fill(0);
         let end = off + buf.len() as u64;
         let mut pos = off;
         while pos < end {
             let ri = (pos / R) as usize;
             let rstart = ri as u64 * R;
             let rend = end.min(rstart + R);
+            // 区内偏移：这一轮要读 [p, part_end)。
+            let mut p = (pos - rstart) as u32;
+            let part_end = (rend - rstart) as u32;
             if let Some(Some(region)) = map.regions.get(ri) {
-                let stop = ((rend - rstart) as u32).min(region.covered());
-                let mut p = (pos - rstart) as u32;
-                while p < stop {
-                    let ci = region.chunk_at(p);
-                    let cs = region.start_of(ci);
-                    let ce = region.ends[ci].min(stop);
-                    let data = self.store.get(&region.chunks[ci].hash)?;
-                    if data.len() != region.chunks[ci].len as usize {
-                        return Err(FsError::with(Errno::EIO, "chunk length mismatch"));
+                let stop = part_end.min(region.covered());
+                if p < stop {
+                    let mut ci = region.chunk_at(p);
+                    while p < stop {
+                        let cs = region.start_of(ci);
+                        let ce = region.ends[ci].min(stop);
+                        let data = self.store.get(&region.chunks[ci].hash)?;
+                        if data.len() != region.chunks[ci].len as usize {
+                            return Err(FsError::with(Errno::EIO, "chunk length mismatch"));
+                        }
+                        let dst = (rstart + p as u64 - off) as usize;
+                        buf[dst..dst + (ce - p) as usize].copy_from_slice(&data[(p - cs) as usize..(ce - cs) as usize]);
+                        p = ce;
+                        ci += 1;
                     }
-                    let dst = (rstart + p as u64 - off) as usize;
-                    buf[dst..dst + (ce - p) as usize].copy_from_slice(&data[(p - cs) as usize..(ce - cs) as usize]);
-                    p = ce;
                 }
+            }
+            // 空洞：没有数据块覆盖的部分读出为 0。
+            if p < part_end {
+                let a = (rstart + p as u64 - off) as usize;
+                let b = (rend - off) as usize;
+                buf[a..b].fill(0);
             }
             pos = rend;
         }
@@ -707,20 +725,19 @@ impl Fs {
             new_bytes: u64,
         }
         let params = self.opts.chunk;
+        // 熵接近 8 bit/byte 的数据（已压缩 / 已加密 / 多媒体）LZ4 压不动，不必白费力气。
+        let try_compress = wb.entropy().is_none_or(|e| e < 7.9);
         let do_region = |r: usize| -> Result<RegionOut> {
             let rs = r as u64 * R;
             let new_len = R.min(new_size - rs) as u32;
             let old = map.regions.get(r).and_then(|x| x.as_deref());
             let old_valid = valid.saturating_sub(rs).min(R) as u32;
             let dirty: Vec<(u32, &[u8])> = wb.extents_in(rs, rs + new_len as u64).map(|(s, d)| ((s - rs) as u32, d)).collect();
-            let mut batch: Vec<(Hash, Vec<u8>)> = Vec::new();
-            let (chunks, shared) = rechunk_region(old, old_valid, &dirty, new_len, &params, &|h| self.store.get(h), &mut |h, d| {
-                if !self.store.contains(&h) {
-                    batch.push((h, d.to_vec()));
-                }
-            })?;
-            let refs: Vec<(Hash, &[u8])> = batch.iter().map(|(h, d)| (*h, d.as_slice())).collect();
-            let put = self.store.put_batch(&refs)?;
+            // 新块直接编码成落盘格式（去重 → LZ4 → 记录头），整个区攒成一批、一次追加进段文件。
+            let mut batch = self.store.batch(try_compress);
+            let (chunks, shared) =
+                rechunk_region(old, old_valid, &dirty, new_len, &params, &|h| self.store.get(h), &mut |h, d| self.store.batch_add(&mut batch, h, d))?;
+            let put = self.store.batch_commit(batch)?;
             Ok(RegionOut { idx: r, chunks, shared, new_bytes: put.new_raw_bytes })
         };
 
@@ -905,6 +922,19 @@ impl Fs {
     pub fn label_actor(&mut self, id: ActorId, label: &str) -> Result<()> {
         let mut info = self.st.actor(id).ok_or(FsError::new(Errno::ENOENT))?.clone();
         info.label = Some(label.chars().take(64).collect());
+        self.journal.append(&JRec::Actor(info.clone()))?;
+        self.st.actors[id as usize] = info;
+        Ok(())
+    }
+
+    /// 把一个操作者设为“作业”的根（`rewind run` 启动的会话就是这样一个作业）：
+    /// 之后登记的后代进程都归入它，Guardian 的评分、熔断以及按会话撤销都以它为单位。
+    pub fn set_job_root(&mut self, id: ActorId, label: Option<&str>) -> Result<()> {
+        let mut info = self.st.actor(id).ok_or(FsError::new(Errno::ENOENT))?.clone();
+        info.root = id;
+        if let Some(l) = label {
+            info.label = Some(l.chars().take(64).collect());
+        }
         self.journal.append(&JRec::Actor(info.clone()))?;
         self.st.actors[id as usize] = info;
         Ok(())

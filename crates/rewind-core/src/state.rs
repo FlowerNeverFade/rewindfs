@@ -733,7 +733,8 @@ impl State {
             }
             Prim::CopyVersion { ino, from_ino, from_seq, meta } => {
                 let src = self.version_at(*from_ino, Some(*from_seq)).map_err(|_| corrupt("CopyVersion source missing"))?.clone();
-                if src.content.file_map().is_some() {
+                let unchanged = self.inode(*ino).map(|i| i.latest().content.same(&src.content)).unwrap_or(false);
+                if src.content.file_map().is_some() && !unchanged {
                     self.history_bytes += src.size;
                 }
                 let v = self.touch(*ino, h)?;
@@ -777,6 +778,11 @@ impl State {
             shared: sum.shared,
             flags: sum.flags,
         });
+        // “各版本逻辑大小之和”的口径：写大文件时缓冲超限会产生中间提交；紧接其后、属于同一次“保存”的
+        // 提交带有 FLAG_CONT 标志 —— 它取代了前一个中间版本，所以把前一个版本的大小从合计里拿掉。
+        if sum.flags & FLAG_CONT != 0 && matches!(h.kind, OpKind::Write | OpKind::Truncate) {
+            self.history_bytes = self.history_bytes.saturating_sub(sum.size_before);
+        }
         self.head = h.seq;
         self.last_time = h.time;
         if let Some(s) = self.actor_stats.get_mut(h.actor as usize) {
@@ -796,6 +802,31 @@ impl State {
         }
         self.finish_txn(&txn.head, &txn.sum);
         Ok(())
+    }
+
+    /// 重新统计“各版本逻辑大小之和”（载入检查点、回收历史之后调用）。
+    /// 口径与增量统计一致：内容与前一版本相同的不重复计；被下一次写入取代的中间提交不计。
+    pub fn recompute_history_bytes(&mut self) {
+        let mut total = 0u64;
+        for inode in self.inodes.values() {
+            let mut prev: Option<&Arc<FileMap>> = None;
+            for (i, v) in inode.versions.iter().enumerate() {
+                if let Content::File(m) = &v.content {
+                    let same = prev.is_some_and(|p| Arc::ptr_eq(p, m));
+                    // 下一个版本是“同一次保存的后续提交”时，这个版本只是中间步骤。
+                    let superseded = inode
+                        .versions
+                        .get(i + 1)
+                        .and_then(|n| self.op(n.seq))
+                        .is_some_and(|o| o.ino == inode.ino && o.flags & FLAG_CONT != 0 && matches!(o.kind, OpKind::Write | OpKind::Truncate));
+                    if !same && !superseded {
+                        total += v.size;
+                    }
+                    prev = Some(m);
+                }
+            }
+        }
+        self.history_bytes = total;
     }
 
     pub fn add_actor(&mut self, info: ActorInfo) {

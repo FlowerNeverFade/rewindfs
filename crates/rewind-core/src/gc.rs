@@ -283,6 +283,7 @@ pub(crate) fn load_checkpoint(backend: &dyn Backend, epoch: u32) -> Result<(Stat
     if !st.inodes.contains_key(&ROOT_INO) {
         return Err(bad("no root inode"));
     }
+    st.recompute_history_bytes();
     let chunk = ChunkParams::new(ck.chunk_min as usize, ck.chunk_avg as usize, ck.chunk_max as usize);
     Ok((st, chunk, ck.alerts))
 }
@@ -415,19 +416,7 @@ impl Fs {
         st.tags.retain(|_, v| v.0 >= horizon);
         // ④ 重新统计。
         st.versions_total = st.inodes.values().map(|i| i.versions.len() as u64).sum();
-        let mut hb = 0u64;
-        for inode in st.inodes.values() {
-            let mut prev: Option<&Arc<FileMap>> = None;
-            for v in &inode.versions {
-                if let Content::File(m) = &v.content {
-                    if !prev.is_some_and(|p| Arc::ptr_eq(p, m)) {
-                        hb += v.size;
-                    }
-                    prev = Some(m);
-                }
-            }
-        }
-        st.history_bytes = hb;
+        st.recompute_history_bytes();
 
         // ⑤ 先落检查点，再回收数据块（顺序不能反）。
         self.checkpoint()?;

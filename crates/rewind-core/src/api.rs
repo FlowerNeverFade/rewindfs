@@ -493,16 +493,15 @@ pub fn call_read(fs: &Fs, env: &ApiEnv, method: &str, p: &Value) -> Result<Value
             Ok(m)
         }
         "versions" => {
-            let ino = match p_opt_u64(p, "ino") {
-                Some(i) => i,
-                None => {
-                    let path = norm_path(p_str(p, "path")?);
-                    match st.resolve(&path, None) {
-                        Ok(i) => i,
-                        // 现在已经不存在：回到它最后一次出现在操作日志里的那个 inode。
-                        Err(_) => st.ops.iter().rev().find(|o| o.ino != 0 && &*o.path == path.as_str()).map(|o| o.ino).ok_or(FsError::new(Errno::ENOENT))?,
-                    }
-                }
+            let asked = p_opt_str(p, "path").map(norm_path);
+            let ino = match (p_opt_u64(p, "ino"), &asked) {
+                (Some(i), _) => i,
+                (None, Some(path)) => match st.resolve(path, None) {
+                    Ok(i) => i,
+                    // 现在已经不存在：回到它最后一次出现在操作日志里的那个 inode。
+                    Err(_) => st.ops.iter().rev().find(|o| o.ino != 0 && &*o.path == path.as_str()).map(|o| o.ino).ok_or(FsError::new(Errno::ENOENT))?,
+                },
+                (None, None) => return Err(einval("need `path` or `ino`")),
             };
             let inode = st.inode(ino)?;
             let versions: Vec<Value> = inode
@@ -522,7 +521,9 @@ pub fn call_read(fs: &Fs, env: &ApiEnv, method: &str, p: &Value) -> Result<Value
                 })
                 .collect();
             let actors = actors_for(fs, env, inode.versions.iter().map(|v| v.actor));
-            Ok(json!({"ino": ino, "kind": inode.kind.as_str(), "path": st.path_of(ino, None), "versions": versions, "actors": actors}))
+            // 一个 inode 可能有多个名字（硬链接）：按调用方问的那个名字回答。
+            let path = asked.unwrap_or_else(|| st.path_of(ino, None));
+            Ok(json!({"ino": ino, "kind": inode.kind.as_str(), "path": path, "versions": versions, "actors": actors}))
         }
         "chunks" => {
             let path = norm_path(p_str(p, "path")?);
