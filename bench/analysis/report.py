@@ -269,6 +269,10 @@ def build(s, results_dir):
                 rows.append([name, f"{n(nat)}", f"{n(pas)}" if pas else "–", f"{n(rew)}", q["unit"], x(nat / pas) if pas else "–", x(nat / rew), x(pas / rew) if pas else "–"])
             if rows:
                 r.p(f"### {title}", table(["操作", "原生", "FUSE 透传", "RewindFS", "单位", "透传慢了", "RewindFS 慢了", "其中 RewindFS 自己"], rows))
+        sync = r.ratio("perf.rand", op="randwrite", fsync="each", backend="tmpfs") or {}
+        sync_ms = f"约 {1000 / sync['rewind']:.1f} 毫秒" if sync.get("rewind") else "不到一毫秒到一毫秒"
+        miss = r.ratio("perf.rand", op="randread", cache="miss", backend="tmpfs") or {}
+        native_us = f"只要 {1e6 / miss['native']:.1f} 微秒" if miss.get("native") else "只要一两微秒"
         r.p(fig("perf-overview-tmpfs", "开销分解"), "怎么读这些数字：",
             "- **小文件与元数据操作的开销主要来自 FUSE 机制**：`stat`、创建、删除这类操作在原生文件系统上只要几微秒，经过 FUSE 要多一次进出用户态的往返（几十微秒），"
             "RewindFS 在透传之上再加的部分相对较小。这是所有 FUSE 文件系统共有的代价，与本作品的设计无关。\n"
@@ -276,9 +280,9 @@ def build(s, results_dir):
             "- **不开回写缓存是有意的取舍**：每个 `write()` 系统调用对应一次 FUSE 往返，小块写因此明显慢（4 KiB 块顺序写一行）。开启它内核会把自己当作文件大小与 mtime 的唯一权威，"
             "而恢复、撤销恰恰要在内核背后改文件；并且写请求里的进程号不再可靠，按进程归因会失效。\n"
             "- **读路径每个块都校验 CRC32**（M2.3 起）：这一步是有意保留的开销，换来的是磁盘上的数据坏了时得到一个明确的错误而不是错的内容。\n"
-            "- **未命中缓存的读要解开一整个数据块**：数据块平均十几 KiB，随机读 4 KiB 也得把所在的块整个读出、校验、解压。内存盘上原生文件系统一次随机读不到 2 微秒，"
+            "- **未命中缓存的读要解开一整个数据块**：数据块平均十几 KiB，随机读 4 KiB 也得把所在的块整个读出、校验、解压。内存盘上原生文件系统一次随机读" + native_us + "，"
             "这一行的倍数因此格外难看；放到真实的磁盘上（下表），介质本身的延迟占了主导，差距明显缩小。\n"
-            "- **每次写都 fsync 的小块写是最吃亏的负载**：一次 `fsync` 就是一次完整的提交——读回并解压被改动处附近的旧块、重新分块、哈希、压缩、追加进段文件、写一条日志并落盘，合计约 1 毫秒。"
+            "- **每次写都 fsync 的小块写是最吃亏的负载**：一次 `fsync` 就是一次完整的提交——读回并解压被改动处附近的旧块、重新分块、哈希、压缩、追加进段文件、写一条日志并落盘，合计" + sync_ms + "。"
             "这是“每次保存都是一个可以回去的版本”的直接代价，数据库式的负载（下面的 sqlite）因此最慢。")
         r.p(fig("perf-seq-tmpfs", "顺序读写吞吐"), fig("perf-meta-tmpfs", "元数据操作"), fig("perf-scale-tmpfs", "并发伸缩"),
             "磁盘组的图见 `figures/perf-*-nvme.*`；全部指标（含四分位距、延迟分位数、守护进程 CPU 时间）在 `results/summary.json` 的 `metrics` 与 `results/tables/perf.csv` 里。")
@@ -286,9 +290,13 @@ def build(s, results_dir):
     if mi:
         import statistics
 
+        def med_of(mid):
+            row = mi.get(mid)
+            return statistics.median(row["values"]) if row and row.get("values") else None
+
         def mv(key, pat):
-            row = mi.get(f"{key}.{pat}")
-            return n(statistics.median(row["values"])) if row and row.get("values") else "–"
+            v = med_of(f"{key}.{pat}")
+            return n(v) if v is not None else "–"
         stages = [("FastCDC 切块", "cdc.fastcdc"), ("BLAKE3 哈希", "hash.blake3"), ("熵直方图（Guardian 用的信号）", "entropy.histogram"),
                   ("LZ4 压缩", "lz4.compress"), ("LZ4 解压", "lz4.decompress"),
                   ("块仓库：写入新块（去重 → 压缩 → 加记录头 → 追加进段文件）", "store.put_new.dir"), ("块仓库：读出、校验、解压", "store.get.dir"),
@@ -300,9 +308,12 @@ def build(s, results_dir):
                 "把内核库单独拿出来量（评测工具直接链接 `rewind-core`，一个持续忙碌的线程，数据目录在内存盘上），可以看到写入流水线的时间花在哪一步。单位 MiB/s，中位数：",
                 table(["阶段", "可压缩数据（文本）", "不可压缩数据"], rows),
                 "- **可压缩数据的瓶颈是 LZ4 压缩**：用的是 lz4_flex 的纯安全 Rust 编码器（`safe-encode`），这是“内核库里一行 `unsafe` 都没有、依赖也尽量选安全实现”的代价。"
-                "不同的逻辑区可以并行处理，4 个线程时整条流水线约是单线程的 2.8 倍。\n"
-                "- **不可压缩数据反而快**：写入时先看内容的熵，接近 8 bit/byte 的数据（已压缩、已加密、多媒体）直接跳过压缩。\n"
-                "- **分块与哈希不是瓶颈**：FastCDC 与 BLAKE3 都在每秒 1.5 GiB 以上。\n"
+                + (f"不同的逻辑区可以并行处理，4 个线程时整条流水线约是单线程的 {med_of('fs.write.dir.t4.text') / med_of('fs.write.dir.t1.text'):.1f} 倍。\n"
+                   if med_of("fs.write.dir.t1.text") and med_of("fs.write.dir.t4.text") else "不同的逻辑区可以并行处理。\n")
+                + "- **不可压缩数据反而快**：写入时先看内容的熵，接近 8 bit/byte 的数据（已压缩、已加密、多媒体）直接跳过压缩。\n"
+                + (f"- **分块与哈希不是瓶颈**：FastCDC 约 {med_of('cdc.fastcdc.text') / 1024:.1f} GiB/s，BLAKE3 约 {med_of('hash.blake3.text') / 1024:.1f} GiB/s。\n"
+                   if med_of("cdc.fastcdc.text") and med_of("hash.blake3.text") else "")
+                + ""
                 + (f"- 挂载之后同样的顺序写（上表第一行）是 {n(mounted['rewind'])} MiB/s：守护进程按 64 MiB 一批、4 个线程提交，再加上每个 `write()` 一次的 FUSE 往返与内核到用户态的拷贝"
                    f"（什么都不做的透传对照组也只有 {n(mounted['passthru'])} MiB/s）。" if mounted.get("rewind") and mounted.get("passthru") else ""))
     th = s.get("threads") or {}
@@ -480,7 +491,8 @@ def build(s, results_dir):
                 table(["良性负载", "变更操作数", "结论", "“批量删除”提示（不冻结）"], rows), fig("guardian-benign", "良性负载"),
                 f"{b['total']} 种负载、共 {n(b['operations_total'])} 次变更操作，" + (f"误报 {len(b['false_alarms'])} 种。" if b["false_alarms"] else "没有误报。")
                 + "被误报的那一种是特意加进来“为难它”的：原地把一批没有可识别格式的高熵文件整个换成另一批高熵内容。在统计特征上，这与“把已经加密的文件再加密一遍”无法区分；"
-                "每个这样的文件只计 1 分（把明文改成高熵内容计 3 分），所以要到第 8 个文件才触发。遇到这种情况：`rewind guard release` 放行之后该作业不再告警，或者用 `--guard alert` 只告警不冻结。")
+                "每个这样的文件只计 1 分（把明文改成高熵内容计 3 分），所以要到第 "
+                + str(next((w.get("alert_files") for w in b["workloads"] if w["false_alarm"] and w.get("alert_files")), 8)) + " 个文件才触发。遇到这种情况：`rewind guard release` 放行之后该作业不再告警，或者用 `--guard alert` 只告警不冻结。")
         if g.get("cost"):
             c = g["cost"]
             keys = [("seqwrite_mib_per_sec", "1 GiB 顺序写（MiB/s）"), ("meta_create_ops_per_sec", "创建 4 KiB 文件（次/秒）"), ("meta_rename_ops_per_sec", "rename（次/秒）"), ("meta_unlink_ops_per_sec", "unlink（次/秒）")]
