@@ -23,7 +23,6 @@ const TITLES: Record<string, string> = {
   'demo2-agent': '只撤销 AI Agent 做的事',
   'demo3-ransom': '勒索加密被冻结并回滚',
   mount: '挂载与版本',
-  selftest: '录制器自检',
 };
 
 /** 交付时应当有的几段：还没录的在列表里标成“待录制” */
@@ -31,12 +30,10 @@ const EXPECTED = ['demo1-slip', 'demo2-agent', 'demo3-ransom', 'mount'];
 
 /**
  * 说明文字按录制内容如实写，按文件名判断：
- * 只有 demo* / mount 这几段是在真实挂载的 RewindFS 上录的，才用“真实挂载”的说法；
- * selftest 是录制器自检，在服务器的普通目录里录的，画面里没有 RewindFS —— 单独用黄色提示讲明
- * （发布版不内联它，见 vite.config.ts 的 CASTS_SKIP；这段逻辑只在开发时手工放进别的录制才用得上）。
+ * 只有 demo* / mount 这几段是在真实挂载的 RewindFS 上录的，才用“真实挂载”的说法，别的名字只说“在服务器上录制”。
+ * （录制工具的自检 selftest.cast 是在普通目录里录的，画面里没有 RewindFS，构建时就不内联，见 vite.config.ts 的 CASTS_SKIP。）
  */
 const isMounted = (name: string) => name === 'mount' || name.startsWith('demo');
-const SELFTEST = 'selftest';
 
 /** 空状态下终端画框的尺寸：与计划中的演示录制一致 */
 const PLACEHOLDER_SIZE = { cols: 64, rows: 16 };
@@ -485,7 +482,6 @@ function Player({ rec }: { rec: Recording }) {
 
   /** 封面：还没播放过、也没拖过进度条时，画面中央放一个大的播放按钮 */
   const poster = !touched && !playing;
-  const selftest = rec.name === SELFTEST;
   const when = cast.header.timestamp != null ? recordedAt(cast.header.timestamp) : null;
   const squeezed = cast.rawDuration - cast.duration > 0.5;
 
@@ -500,14 +496,10 @@ function Player({ rec }: { rec: Recording }) {
             <span class="rp-hint">
               <kbd>空格</kbd> 播放 / 暂停
             </span>
-            {selftest ? (
-              <Chip>录制器自检</Chip>
-            ) : (
-              <Chip tone="green">
-                <Ic.Server size={12} />
-                真机录制
-              </Chip>
-            )}
+            <Chip tone="green">
+              <Ic.Server size={12} />
+              真机录制
+            </Chip>
             <Chip class="rp-size">
               {cast.cols}×{cast.rows}
             </Chip>
@@ -551,17 +543,6 @@ function Player({ rec }: { rec: Recording }) {
         />
       </Panel>
       <figcaption class="rp-cap">
-        {selftest && (
-          <p class="rp-note" role="note">
-            <Ic.Info size={15} />
-            <span>
-              这一段是录制器自检，用来验证录制与回放链路，画面里还没有 RewindFS。真实挂载后的演示录好后会出现在
-              <span class="rp-where--side">左边</span>
-              <span class="rp-where--top">上面</span>
-              的列表里。
-            </span>
-          </p>
-        )}
         <p>
           {isMounted(rec.name) ? '在真实挂载的 RewindFS 上录制的终端' : '在服务器上录制的真实终端'}（asciicast v2），未经剪辑，只压缩了等待时间：超过{' '}
           {cast.idleLimit} 秒的停顿按 {cast.idleLimit} 秒播放。

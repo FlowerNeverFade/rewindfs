@@ -260,8 +260,8 @@ export function Evidence() {
   // 没有解决的部分：提示开着的时候，哪个线程数下单路顺序读最快；如果不是默认的线程数，如实写出来
   const thRead1 = th?.panels.find((p) => p.id === 'seqread_1');
   const thBest = (thRead1?.on ?? []).reduce<{ workers: number; value: number } | null>((best, q) => (q.value != null && (!best || q.value > best.value) ? { workers: q.workers, value: q.value } : best), null);
-  const thDefault = thRead1?.on.find((q) => q.workers === th?.default_workers)?.value ?? null;
-  const thUnsolved = thBest && thDefault != null && th?.default_workers != null && thBest.workers !== th.default_workers && thBest.value > thDefault * 1.03 ? { best: thBest, dflt: thDefault } : null;
+  const thDefault = thRead1?.on.find((q) => q.workers === th?.workers_default)?.value ?? null;
+  const thUnsolved = thBest && thDefault != null && th?.workers_default != null && thBest.workers !== th.workers_default && thBest.value > thDefault * 1.03 ? { best: thBest, dflt: thDefault } : null;
   // 线程数那一块是可选的：既没有数据、也不在等数据时整块不出现
   const showThreads = !!th || waiting('threads');
   const compareCols = (withRatio: 'pct' | 'x'): Col<ComparisonRow>[] => [
@@ -818,7 +818,7 @@ export function Evidence() {
                 th?.headline ??
                 (thFreq || thRead ? (
                   <>
-                    <C>{th?.default_workers != null ? `默认的 ${th.default_workers} 个线程下，` : ''}加上调度提示：</C>
+                    <C>{th?.workers_default != null ? `默认的 ${th.workers_default} 个线程下，` : ''}加上调度提示：</C>
                     {thFreq && (
                       <C>
                         核心频率 <Slot ph={thPh}>{`${fmtNum(thFreq.off as number)} → ${fmtNum(thFreq.on as number)} MHz`}</Slot>
@@ -842,7 +842,7 @@ export function Evidence() {
                   {!thPh && thUnsolved && th && (
                     <>
                       {' '}
-                      没有解决的部分：提示开着时，{thUnsolved.best.workers} 个线程的单路顺序读（{fmtNum(thUnsolved.best.value)} {thRead1?.unit}）仍然快于默认的 {th.default_workers} 个线程（{fmtNum(thUnsolved.dflt)}{' '}
+                      没有解决的部分：提示开着时，{thUnsolved.best.workers} 个线程的单路顺序读（{fmtNum(thUnsolved.best.value)} {thRead1?.unit}）仍然快于默认的 {th.workers_default} 个线程（{fmtNum(thUnsolved.dflt)}{' '}
                       {thRead1?.unit}）——线程数是并发与单路之间的取舍，提示只是缓解。
                     </>
                   )}

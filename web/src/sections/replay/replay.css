@@ -520,28 +520,6 @@ button.rp-item:hover {
   line-height: 1.6;
   text-wrap: pretty;
 }
-/* 黄色提示：眼前这一段不是 RewindFS 的演示（录制器自检用） */
-.rp-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  margin-bottom: 10px;
-  padding: 9px 12px;
-  border: 1px solid color-mix(in srgb, var(--yellow) 38%, transparent);
-  border-radius: var(--r);
-  background: color-mix(in srgb, var(--yellow) 7%, transparent);
-  color: var(--text-0);
-  line-height: 1.65;
-}
-.rp-note > svg {
-  flex: none;
-  margin-top: 3px;
-  color: var(--yellow);
-}
-/* “列表在左边 / 在上面”：跟着版式换说法 */
-.rp-where--side {
-  display: none;
-}
 
 /* 各项之间一条竖线。竖线画在每一项的左边，整行往左挪 15px 再把那 15px 裁掉：
  * 折行之后每行第一项的竖线正好被裁掉，行尾也不会悬着一条。 */
@@ -577,12 +555,6 @@ button.rp-item:hover {
   }
   .rp-fig {
     justify-self: end;
-  }
-  .rp-where--side {
-    display: inline;
-  }
-  .rp-where--top {
-    display: none;
   }
 }
 

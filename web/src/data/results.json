@@ -2366,7 +2366,7 @@
         }
       }
     ],
-    "default_workers": 8,
+    "workers_default": 8,
     "governors": [
       "schedutil"
     ],

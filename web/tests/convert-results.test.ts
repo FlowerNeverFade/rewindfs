@@ -632,7 +632,7 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
     expect(th.panels[0].off).toEqual([{ workers: 1, value: 2500 }, { workers: 8, value: 1100 }]);
     expect(th.panels[1].on[1]).toEqual({ workers: 8, value: 740 }); // 取中位数
     expect(th.panels[2].control).toEqual({ workers: 8, cpus: 2, value: 24000 });
-    expect(th.default_workers).toBe(8);
+    expect(th.workers_default).toBe(8);
     expect(th.governors).toEqual(['testgov']);
     expect(th.hint).toEqual({ freq_mhz: { off: 1100, on: 2900 }, seqread: { off: 360, on: 740, unit: 'MiB/s' } });
     // 说明文字引用的口径在 _doc 里找不到时报告问题

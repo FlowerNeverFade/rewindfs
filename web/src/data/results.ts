@@ -394,7 +394,7 @@ export interface ThreadsPanel {
 export interface ThreadsGroup extends GroupMeta {
   panels: ThreadsPanel[];
   /** 默认的线程数 */
-  default_workers: number | null;
+  workers_default: number | null;
   /** 机器的调频策略，如 ["schedutil"] */
   governors: string[];
   /** 默认线程数下，提示关 → 开：核心频率（MHz）与单路顺序读的吞吐 */
@@ -770,7 +770,7 @@ export function normalizeResults(input: unknown): Results {
         ? {
             ...meta(g),
             panels,
-            default_workers: num(g.default_workers),
+            workers_default: num(g.workers_default),
             governors: strings(g.governors),
             hint: h ? { freq_mhz: pair(h.freq_mhz), seqread: { ...pair(h.seqread), unit: (isObj(h.seqread) ? str(h.seqread.unit) : undefined) ?? '' } } : null,
           }

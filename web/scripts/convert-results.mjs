@@ -895,7 +895,7 @@ export function convert(summary, { final = [], preview = false, provisional = ''
     return {
       note: 'RewindFS，内存组，“重新挂载后首次访问”的口径；点是中位数。调度提示 = 守护进程对自己的线程设置 uclamp.min。频率是测量期间每 5 ms 采样一次，取守护进程里处于运行态的线程所在核心的平均值。',
       panels,
-      default_workers: f?.default_config ? num(rw[f.default_config]?.workers) : null,
+      workers_default: f?.default_config ? num(rw[f.default_config]?.workers) : null,
       governors: isObj(th.cpufreq?.governors) ? Object.keys(th.cpufreq.governors) : [],
       ...(f
         ? {

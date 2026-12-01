@@ -32,7 +32,7 @@ npm run verify:live -- "<带令牌的仪表盘地址>"   # 对着真实的守护
 | `npm run daemon` | `scripts/mock-daemon.ts`：模拟守护进程，用来在没有 Linux / FUSE 的机器上检查实时模式（见下） |
 | `npm run brand` | `scripts/make-brand.mjs`：重新生成 `../assets/brand/` 的 logo 套件 |
 | `npm run results` | `scripts/convert-results.mjs`：把 `../bench/results/summary.json` 转成 `src/data/results.json`。summary 的 `status` 不是 `complete` 时拒绝写入（见“数据与事实从哪里来”） |
-| `npm run check:glyphs` | `scripts/check-glyphs.mjs`：真机录制里出现的每个字符，内联的字体有没有它的字形、一格宽的符号是不是由等宽字体提供（见“字体”） |
+| `npm run check:glyphs` | `scripts/check-glyphs.mjs`：真机录制与内核（wasm）里出现的每个字符，内联的字体有没有它的字形；录制里一格宽的符号是不是由等宽字体提供（见“字体”） |
 | `node scripts/snap.mjs <url\|file> <out.png> […]` | 打开一个地址、执行若干步骤、截图并汇报控制台问题（开发时用） |
 | `node scripts/check-overflow.mjs <index.html> [宽度,宽度,…]` | “实测证据”一节在各种宽度下有没有内容溢出自己的分区、表格要不要横向滚动（改图表版式时用） |
 | `node scripts/play.mjs <url\|file> <slip\|agent\|ransom> <目录>` | 演一个场景并逐拍截图 |
@@ -98,7 +98,8 @@ npm run build && npm run verify
 
 ### 检查实时模式
 
-**对着真实的守护进程**（需要一台能 ssh 上去、放好了 `rewind` 发布版的 Linux 服务器；仓库的 `scripts/live-demo.sh` 负责在上面起一个带示例内容的真实挂载）：
+**对着真实的守护进程**（需要一台能 ssh 上去的 Linux 服务器，`rewind` 的发布版放在 `/dev/shm/rewindfs-oscourse/stable/bin/` 下；
+仓库的 `scripts/live-demo.sh` 负责在上面起一个带示例内容的真实挂载，用法见它开头的说明）：
 
 ```
 npm run build
@@ -178,7 +179,8 @@ src/
 scripts/                构建、验证、截图、品牌资产等脚本
 tests/                  mockfs / shell / 终端模拟器的单元测试；contract.test.ts（mock 与真实内核各跑一遍）；
                         guardian-rules.test.ts（把计分规则表逐行钉在真实内核上）；lanes.test.ts（时间轴轨道的归组规则）；
-                        convert-results.test.ts（评测汇总 → 页面数据的映射）
+                        convert-results.test.ts（评测汇总 → 页面数据的映射）；
+                        results-consistency.test.ts（仓库里的 results.json 就是从 summary.json 转换出来的那一份）
 public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
 ```
 
@@ -210,9 +212,9 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
 
    - summary 的 `status` 是 `complete`：全部取用（`npm run results`）。仓库里的 `results.json` 就是这样生成的。
    - 下面两个选项只在评测还没有全部定稿时使用，发布版用不到：
-     `--final <节,节,…>` 只取列出的那些已经定稿的节，其余的组写进 `results.json` 的 `pending`，页面上显示“等待数据 · TODO(bench)”，不放任何数字；
+     `--final <节,节,…>` 只取列出的那些已经定稿的节，其余的组写进 `results.json` 的 `pending`，页面上显示“等待数据”和醒目的占位标记（一个 TODO 记号，括号里写着欠的是 bench 的数字），不放任何数字；
      `--provisional "<说明>"` 表示取到的数字是真实的测量、但已经知道还会被整体替换（比如内核升了版本、评测正在重跑），
-     数字照常显示，页面顶部原样写出这段说明，每张图上都带“临时数据 · TODO(bench)”标记（`status` 是 `complete` 时不接受这个选项）。
+     数字照常显示，页面顶部原样写出这段说明，每张图上都带“临时数据”和同样的占位标记（`status` 是 `complete` 时不接受这个选项）。
    - 不管哪种情况，每一节的版本戳（`section_versions` / `_version`）都必须与 summary 当前的内核版本一致，否则不取。
    - 转换完会拿 `summary.headline` 里的十几个数与转出来的结果逐项核对，对不上就拒绝写入（防止取错字段）。
    - 图下方的测法说明里引用的几个参数（“4 KiB 的文件”“每块 46 字节的记录头”等）必须能在 summary 对应那一节的 `_doc` 里找到，找不到同样拒绝写入：测法变了，说明文字得跟着改。
@@ -228,9 +230,9 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    并把“开销分解”的行与评测报告总览图的数据（`bench/figures/data/perf-overview-*.csv`）逐行比对——手改过，或者 summary 更新后忘了重新转换，测试就不过。
 
    **终版构建不带占位界面**：`vite.config.ts` 在构建时算一个常量 `__FINAL_BUILD__`——`results.json` 全部定稿（status 为 complete、没有等待中的组、不是临时数据或示例数据），
-   并且几段真机录制都在、都能回放时为 true。“等待数据 / 示例数据 / 临时数据 / 待录制”这些界面的代码都写成 `!__FINAL_BUILD__ && …`，终版里打包器会把它们连同里面的 `TODO(bench)` 字样一起去掉。
-   所以**产物里有没有 `TODO(bench)`，就等于页面上还有没有没填的数字**：对 `dist/index.html` 的原文直接 grep 就能验收。数据没定稿时常量是 false，占位界面照常打进去、照常显示。
-   （问题背景一节的 `TODO(research)` 空状态不受这个常量控制：它只在某一类事实一条都没有时才显示，现在三类都有。）
+   并且几段真机录制都在、都能回放时为 true。“等待数据 / 示例数据 / 临时数据 / 待录制”这些界面的代码都写成 `!__FINAL_BUILD__ && …`，终版里打包器会把它们连同里面的占位标记一起去掉。
+   所以**产物的原文里有没有评测数字的占位标记，就等于页面上还有没有没填的数字**：对 `dist/index.html` 直接搜索就能验收（命令见下）。数据没定稿时常量是 false，占位界面照常打进去、照常显示。
+   （问题背景一节另有一个“调研事实待补”的空状态，不受这个常量控制：它只在某一类事实一条都没有时才显示，现在三类都有。）
 
    **以后评测数据再更新时**：
 
@@ -238,7 +240,7 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    bash ../scripts/build-wasm.sh    # 内核有改动时：重新编译 wasm（产物直接放到 public/），再 npm test
    npm run results        # 列出每一组取到了什么、缺什么；有带 ! 的问题就不会写入
    npm test && npm run build && npm run check:glyphs && npm run verify && npm run shots
-   grep -c "TODO(bench)" dist/index.html    # 终版应为 0
+   grep -cE "TODO.bench." dist/index.html    # 评测数字的占位标记（TODO 后面括号里的 bench）；终版应为 0
    ```
 
    转换脚本会逐条列出“没取到”的行（性能那十行是按 `metrics[].labels` 匹配的）；有的话核对一下标签。
@@ -250,7 +252,7 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
    REWIND_RESULTS=.preview/results.preview.json npx vite build --outDir .preview/dist --emptyOutDir
    ```
 
-   这样构建出来的页面带“示例数据 · TODO(bench)”标记（`placeholder` 为 true），结论句里的数字位显示为 `TODO(bench)`。`.preview/` 与 `shots/` 不入库（见 `.gitignore`）。
+   这样构建出来的页面带“示例数据”和占位标记（`placeholder` 为 true），结论句里的数字位也显示成占位标记。`.preview/` 与 `shots/` 不入库（见 `.gitignore`）。
 3. **撤销结果的两个数**：“撤销 N 个，保留 M 个”取自内核 `undo` 返回的 `undone_ops` / `skipped_ops`，冲突列表（`conflicts`）原样显示。
    场景二特意让 Agent 与 alice 交错修改同一个文件（Agent → alice ×3 → Agent），所以结果是“撤销 104 个，保留 1 个”而不是“全部撤销”：
    压在 alice 版本下面的那次修改撤不掉（撤掉它就得覆盖她的工作），内核只报告、不动手（SPEC 4.6，M2.3）。
@@ -279,14 +281,14 @@ public/rewind_core.wasm 真实内核（`../scripts/build-wasm.sh` 的产物）
 | `jetbrains-mono-latin-var.woff2` | JetBrains Mono，拉丁字符 | `@fontsource-variable/jetbrains-mono` 的 latin 子集，原样复制 |
 | `jetbrains-mono-symbols.woff2` | JetBrains Mono 的等宽符号：箭头、≥、●、⚠、制表符…… | 从完整版（npm 包 `jetbrains-mono`，OFL-1.1）里只抽出用到的那些，约 5 KB |
 | `rewind-symbols.woff2` | 自己画的五个符号：○ ✓ ✔ ✗ ✘ | `scripts/make-symbol-font.mjs`，不到 1 KB |
-| `noto-sans-sc-subset.woff2` | Noto Sans SC 的子集 | 扫描 `src/`、`index.html`、`docs/BRAND.md`、`docs/SPEC.md`、真机录制（`*.cast`）以及内核（wasm）里的中文提示与示例文件内容，收集其中所有非 ASCII 字符，从本机的 `C:/Windows/Fonts/NotoSansSC-VF.ttf` 裁出（约 340 KB） |
+| `noto-sans-sc-subset.woff2` | Noto Sans SC 的子集 | 扫描 `src/`、`index.html`、`docs/BRAND.md`、`docs/SPEC.md`、真机录制（`*.cast`）以及内核（wasm）里的中文提示与示例文件内容，收集其中所有非 ASCII 字符，从本机的 `C:/Windows/Fonts/NotoSansSC-VF.ttf` 裁出（约 320 KB） |
 
 后两个符号文件是为“真机回放”准备的：真实的 `rewind` 命令行会打印 `✔`、`→`、`○`、`●`、`⚠` 这些符号，页面把终端输出原样显示出来。
 fontsource 的 latin 子集不带它们，中文字体里要么没有、要么是全角字形（在等宽的终端里会挤占后一个格子），不处理的话它们会落到访问者机器上的系统字体，
 每台机器显示得都不一样。等宽字体栈的顺序是：JetBrains Mono → 它的符号子集 → 自己画的符号 → Noto Sans SC 子集 → 系统字体（只做兜底）。
 
 - 新增了中文文案、或者换了新的录制之后要重新构建（`npm run build` 会自动重新裁剪）。子集里没有的字会回退到系统字体，字重看起来会不一致。
-- `npm run check:glyphs` 检查录制里的每个字符是否都有内联字形；有落到系统字体的字符时它会列出来并以非零状态退出。
+- `npm run check:glyphs` 检查录制与内核里的每个字符是否都有内联字形；有落到系统字体的字符时它会列出来并以非零状态退出。
 - 机器上没有 Noto Sans SC 的源字体时，构建会沿用仓库里已有的 `noto-sans-sc-subset.woff2`；
   要在别的系统上重新裁剪，用 `NOTO_SC_PATH=/path/to/NotoSansSC-VF.ttf npm run fonts`。
 
@@ -306,6 +308,8 @@ fontsource 的 latin 子集不带它们，中文字体里要么没有、要么�
   （所以 Guardian 实验台里“拆成多个进程”一项在 mock 下不可用）；撤销的语义已跟上 M2.3（契约测试在两个驱动上各跑一遍），
   “先清空、再写入”按一次改写来看也已跟上 M2.4。以 wasm 驱动的结果为准。
   `?driver=mock` 会让整页（包括各实验台）都用 JS 模拟内核。
-- 实时模式已对着真实的 `rewind mount --http`（M2.2、M2.3、M2.4、M2.5 各发布版；最近一次是 2026-12-02 05:27，M2.5 的 `stable/bin/rewind`，md5 d6706fd5…；服务器上 /dev/shm 里的演示挂载）验收过（`npm run verify:live`，53 项全部通过），
-  但只在这一种环境、历史只有几十到几百个操作的挂载点上试过；操作历史很长（几十万个操作）时只载入最近 4000 个，更早的要用控制台的 `rewind log` 查。
+- 实时模式对着真实的 `rewind mount --http` 验收过（`npm run verify:live`，53 项全部通过；最近一次是 2026-12-02 05:27，守护进程是 M2.5 的发布版二进制，
+  挂载点是服务器上 /dev/shm 里的演示挂载）。那次之后改的只是展示内容（“实测证据”、原理一节的盲区说明、真机回放、页脚），驱动、驾驶舱与终端的代码没有再动；
+  页面这一侧每次构建都由 `npm run verify` 的 live 一组对着模拟守护进程重查。
+  真机验收只在这一种环境、历史只有几十到几百个操作的挂载点上做过；操作历史很长（几十万个操作）时只载入最近 4000 个，更早的要用控制台的 `rewind log` 查。
 - 实时模式下“原理”一节的实验台（CDC、Guardian）用的仍是浏览器里的独立内核，不碰挂载点；页面上有注明。

@@ -34,7 +34,7 @@ export function ThreadsPanels({ group }: { group: ThreadsGroup }) {
   const workers = workerCounts(group);
   // 线程数是 1、2、4、8、16 这样的档位：按档位等距排开
   const xOf = (w: number) => workers.indexOf(w) + 1;
-  const xTicks = workers.map((w, i) => ({ value: i + 1, label: w === group.default_workers ? `${w}（默认）` : String(w) }));
+  const xTicks = workers.map((w, i) => ({ value: i + 1, label: w === group.workers_default ? `${w}（默认）` : String(w) }));
   const series = (p: ThreadsPanel): LineSeries[] =>
     [
       { id: 'on', label: '提示开', color: THREADS_COLORS.on, pts: p.on },
@@ -63,7 +63,7 @@ export function ThreadsPanels({ group }: { group: ThreadsGroup }) {
               fmtY={f.value}
               fmtYTick={f.tick}
               forceLinear
-              markX={group.default_workers != null && workers.includes(group.default_workers) ? xOf(group.default_workers) : undefined}
+              markX={group.workers_default != null && workers.includes(group.workers_default) ? xOf(group.workers_default) : undefined}
               height={i < group.panels.length - 1 ? 176 : 194}
             />
           </div>
