@@ -40,11 +40,12 @@ MAX_THREADS = 32
 #   CACHE_SYMLINKS；max_write = max_readahead = 1 MiB，max_background = 64；clone_fd；8 个事件循环线程；
 #   open 返回 FOPEN_KEEP_CACHE；属性 / 目录项缓存 60 s；不开 writeback cache；不实现扩展属性；
 #   不开 FUSE_AUTO_INVAL_DATA（M2.1 起 RewindFS 默认不开；用 harness/repro/fuse_cache_probe.py 核对过
-#   两者在“写 → 读”各阶段到达守护进程的请求种类与数量完全相同）。
+#   两者在“写 → 读”各阶段到达守护进程的请求种类与数量完全相同）；
+#   向调度器申请高频（--boost：与 RewindFS M2.5 起默认做的事完全相同，对自己的线程设置 uclamp.min = 1024）。
 PASSTHRU_FLAGS = os.environ.get(
     "PASSTHRU_FLAGS",
     "--threads 8 --clone-fd --default-permissions --noatime --atomic-trunc --parallel-dirops --readdirplus "
-    "--cache-symlinks --keep-cache --ttl-ms 60000 --max-write 1M --max-readahead 1M --max-background 64 --no-auto-inval",
+    "--cache-symlinks --keep-cache --ttl-ms 60000 --max-write 1M --max-readahead 1M --max-background 64 --no-auto-inval --boost",
 ).split()
 # RewindFS 的挂载参数。默认关掉 Guardian：性能与正确性测试的负载里有大量“用随机字节覆写已有文件”，
 # 会被（正确地）判为异常并熔断测试进程自己；Guardian 的开销与效果另有专门的测试（guardian.py）。
@@ -174,6 +175,29 @@ def proc_mem(pid):
     return out
 
 
+def set_uclamp_min(pid, value=1024):
+    """给进程的每个线程设置调度器的利用率下限（uclamp.min，0–1024）：告诉按负载调频的内核“这些线程一运行就需要高频”。
+
+    等价于 `uclampset -a -m <value> -p <pid>`；普通用户对自己的进程就可以设置。返回 {"threads", "errors"}。
+    """
+    import ctypes
+    import struct
+    libc = ctypes.CDLL(None, use_errno=True)
+    # struct sched_attr { u32 size, policy; u64 flags; s32 nice; u32 prio; u64 runtime, deadline, period; u32 util_min, util_max; }
+    # flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN：只改下限，其余原样
+    attr = struct.pack("=IIQiIQQQII", 56, 0, 0x08 | 0x10 | 0x20, 0, 0, 0, 0, 0, value, 0)
+    n = errors = 0
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        tids = []
+    for tid in tids:
+        n += 1
+        if libc.syscall(314, int(tid), ctypes.c_char_p(attr), 0) != 0:  # 314 = sched_setattr（x86-64）
+            errors += 1
+    return {"threads": n, "errors": errors, "value": value}
+
+
 def du_bytes(path):
     """目录下所有普通文件的表观大小之和、以及实际占用块之和。"""
     apparent = blocks = files = 0
@@ -259,6 +283,8 @@ class Target:
         else:
             self.port = free_port()
             cmd = [REWIND, "mount", self.store, self.mnt, "--http", f"127.0.0.1:{self.port}", "-f"] + REWIND_FLAGS + self.extra_flags
+        # prefix：包在守护进程命令前面的包装器（如 taskset -c 4,5；它们都是 exec 式的，进程号不变）
+        cmd = list(getattr(self, "prefix", None) or []) + cmd
         self.cmd = cmd
         self.proc = subprocess.Popen(cmd, stdout=self.logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if self not in _live:
@@ -271,6 +297,12 @@ class Target:
                 raise RuntimeError(f"mount timeout: {' '.join(cmd)}")
             time.sleep(0.02)
         self.mount_secs = time.time() - t0
+        # 可选：从外部给守护进程的每个线程设置 uclamp.min（对照实验用；之后新建的线程会继承）
+        u = getattr(self, "uclamp_min", None)
+        if u is None and os.environ.get("EVAL_UCLAMP_MIN"):
+            u = int(os.environ["EVAL_UCLAMP_MIN"])
+        if u is not None:
+            self.uclamp_result = set_uclamp_min(self.proc.pid, u)
 
     def check_alive(self, where=""):
         """守护进程是否还活着、挂载点是否还在。不在的话记一笔（并返回 False）。"""

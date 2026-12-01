@@ -218,9 +218,9 @@ def fmt_num(v, digits=3):
         return f"{v / 1e6:.1f}M".replace(".0M", "M")
     if a >= 1e4:
         return f"{v / 1e3:.1f}K".replace(".0K", "K")
-    if a >= 100:
+    if a >= 99.95:      # 99.96 不要写成 “100.0”
         return f"{v:,.0f}"
-    if a >= 10:
+    if a >= 9.995:
         return f"{v:.1f}"
     return f"{v:.2f}"
 

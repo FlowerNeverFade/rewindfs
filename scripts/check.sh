@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 提交前的全套检查（在装有 Rust 与 FUSE 的 Linux 机器上，于仓库根目录执行）：
-#   格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试
+#   格式 → clippy → 内核测试 → 适配层测试 → release 构建 → 真实挂载冒烟测试
 # 用法：scripts/check.sh [冒烟测试的工作目录，默认 /tmp/rewindfs-check]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,6 +19,9 @@ echo "   $n finding(s)"
 
 echo "== kernel tests"
 cargo test -p rewind-core 2>&1 | grep -E 'test result|FAILED|panicked'
+
+echo "== adapter tests"
+cargo test -p rewind-fuse 2>&1 | grep -E 'test result|FAILED|panicked'
 
 echo "== release build"
 cargo build --release -p rewind-fuse 2>&1 | tail -1

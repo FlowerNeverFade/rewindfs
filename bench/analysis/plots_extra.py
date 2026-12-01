@@ -413,7 +413,89 @@ def fig_realworld(d, mode):
     return T.save(fig, "realworld-overview", mode, table, ["workload", "native_secs", "passthru_secs", "rewind_secs", "passthru_over_native", "rewind_over_native"])
 
 
+# ───────────────────────────── 工作线程数 ─────────────────────────────
+
+def fig_threads(d, mode):
+    """事件循环线程数的取舍：三个小面板（单路顺序读、8 路随机读、工作线程所在核心的频率），各用各的纵轴。"""
+    th = d.s.get("threads")
+    if not th or not th.get("rewind"):
+        return None
+    t = T.apply(mode)
+    order = th["order"]
+    plain = [c for c in order if "@" not in c]
+    ctrl = [c for c in order if "@" in c]
+    xs = {c: float(i) for i, c in enumerate(plain)}
+    for j, c in enumerate(ctrl):
+        xs[c] = len(plain) + 0.25 + j
+    kinds = [k for k in ("passthru", "rewind") if th.get(k)]
+    workers = lambda c: (th["rewind"].get(c) or th.get("passthru", {}).get(c) or {}).get("workers")  # noqa: E731
+    panels = [("单路顺序读（MiB/s）", "seqread_1", "value", 1.0),
+              ("8 路 4 KiB 随机读（千次/秒）", "randread_par", "value", 1e-3),
+              ("单路读期间，工作线程所在核心的频率（MHz）", "seqread_1", "freq_mhz", 1.0)]
+
+    def get(kind, c, op, field, scale):
+        e = ((th.get(kind) or {}).get(c) or {}).get(op) or {}
+        v = e.get(field)
+        v = v.get("median") if isinstance(v, dict) else v
+        return None if v is None else v * scale
+
+    fig, axes = plt.subplots(1, 3, figsize=(12.4, 4.7))
+    T.margins(fig, 0.62, 0.5, 1.62, 1.0, wspace=0.3)
+    table = []
+    for ax, (title, op, field, scale) in zip(axes, panels):
+        T.style_axis(ax, t)
+        vals = [v for k in kinds for c in order for v in [get(k, c, op, field, scale)] if v is not None]
+        top = max(vals) if vals else 1
+        ax.set_ylim(0, top * 1.2)
+        ax.set_xlim(-0.5, max(xs.values()) + 0.55)
+        for kind in kinds:
+            pts = [(xs[c], get(kind, c, op, field, scale), c) for c in plain]
+            pts = [p for p in pts if p[1] is not None]
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], color=t[kind], linewidth=2.0, zorder=4)
+            for x_, y, c in pts:
+                T.dot(ax, x_, y, t[kind], t, size=8)
+            for c in ctrl:
+                y = get(kind, c, op, field, scale)
+                if y is not None:
+                    ax.plot([xs[c]], [y], marker="D", markersize=7.5, markerfacecolor=t["surface"], markeredgecolor=t[kind], markeredgewidth=2.0, linestyle="none", zorder=6)
+            # 有选择地标数值：只标 RewindFS 的最高点、默认值（8 个线程）和对照组；透传只标默认值
+            label = set()
+            if kind == "rewind" and pts:
+                label.add(max(pts, key=lambda p: p[1])[2])
+                label.update(ctrl)
+            label.add("w8")
+            for c in label:
+                y = get(kind, c, op, field, scale)
+                if y is None:
+                    continue
+                other = [get(k, c, op, field, scale) for k in kinds if k != kind]
+                below = any(o is not None and o > y and (o - y) < top * 0.16 for o in other) or (kind == "passthru" and any(o is not None and o > y for o in other))
+                ax.annotate(f"{y:,.0f}", (xs[c], y), xytext=(0, -9 if below else 8), textcoords="offset points", ha="center", va="top" if below else "bottom",
+                            fontsize=8.5, color=t["text1"], bbox=dict(boxstyle="square,pad=0.1", facecolor=t["surface"], edgecolor="none"), zorder=7)
+        for kind in kinds:
+            for c in order:
+                table.append([title, kind, c, workers(c), get(kind, c, op, field, 1.0)])
+        ax.set_xticks([xs[c] for c in order])
+        ax.set_xticklabels([(f"{workers(c)}\n（默认）" if c == "w8" else str(workers(c))) if c in plain else f"{workers(c)} ◇\n绑在 2 个核上" for c in order], fontsize=9.0)
+        ax.set_xlabel("事件循环线程数", fontsize=9.3)
+        ax.set_title(title, loc="left", fontsize=10.3, color=t["text0"], pad=10)
+        ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    f = (th.get("findings") or {}).get("rewind") or {}
+    sub = "内存组，重新挂载后首次访问。"
+    sr, rp = f.get("seqread_1"), f.get("randread_par")
+    best = (th["rewind"].get(f.get("best_single_stream_config")) or {}).get("workers")
+    if sr and rp and best and best != 8:
+        sub += (f"RewindFS 单路顺序读：{best} 个线程 {sr['at_best_single']:,.0f} MiB/s，默认的 8 个线程 {sr['default']:,.0f} MiB/s；"
+                f"8 路随机读正相反（{rp['at_best_single'] / 1000:,.0f} 对 {rp['default'] / 1000:,.0f} 千次/秒）。")
+    names = {"passthru": "纯 FUSE 透传", "rewind": "RewindFS"}
+    gov = "、".join((th.get("cpufreq") or {}).get("governors") or {}) or "?"
+    T.frame(fig, t, "事件循环开几个线程：单路与并发的取舍", sub,
+            [(t[k], names[k], "line") for k in kinds], _footer(d, "threads", f" · 调频策略 {gov} · 点 = 中位数，◇ = 对照（线程数不变，只限制核数）"))
+    return T.save(fig, "threads-tradeoff", mode, table, ["panel", "kind", "config", "workers", "value"])
+
+
 FIGS = {
+    "threads-tradeoff": fig_threads,
     "space-methods": fig_space_methods,
     "space-growth": fig_space_growth,
     "timetravel-scale": fig_timetravel_scale,

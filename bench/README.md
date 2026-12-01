@@ -139,6 +139,7 @@ ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh &&
 #   python3 bench/harness/timetravel.py --sizes 1000,10000,100000 --reps 3 --fresh         时间旅行与资源
 #   python3 bench/harness/space_offline.py && python3 bench/harness/space.py --fresh       空间（离线 + 挂载实测）
 #   python3 bench/harness/realworld.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 3 --fresh
+#   python3 bench/harness/threads.py --reps 3 --fresh                                      事件循环线程数与 CPU 调频（机器空闲时单独跑）
 #   bash bench/demos/make.sh $REWIND <工作目录> $EVAL/results/demos                         四段终端演示
 
 # 2) 取回、汇总、出图、生成报告（本机）
@@ -199,6 +200,10 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
   "guardian":    { "detect": {"forms": [{form, what, trials, detected, files_overwritten_before_denial, ms_to_denial, alert_scope, files_lost_after_recovery}], …},
                    "benign": {"workloads": [{workload, what, ops, false_alarm, mass_delete_hints}], "false_alarms": […]},
                    "cost":   {"seqwrite_mib_per_sec": {off, freeze, freeze_over_off}, …} },
+  "threads":     { "cpufreq": {governors, min_mhz, max_mhz, …}, "order": ["w1", "w2", …, "w8@2cpu"],       // 事件循环线程数实验
+                   "rewind" | "passthru": {<配置>: {workers, pinned_cpus, seqread_1 | randread_1 | seqread_par | randread_par | seqwrite_1 | seqwrite_par:
+                                                    {value: {median, q1, q3, …}, unit, freq_mhz, daemon_cpu_secs, handler_read_mean_us}}},
+                   "findings": {"rewind": {best_single_stream_config, seqread_1: {default, at_best_single, ratio}, …, pinned_control: {…}}} },
   "micro":       { "rows": […] },         // 内核库的单线程微基准
   "headline":    { <键>: {"value", "unit", "source"} }   // 给幻灯片 / 视频用的少数几个数，每个带出处
 }
@@ -225,7 +230,7 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 | `perf-meta-tmpfs` / `perf-meta-nvme` | 元数据操作（相对原生的百分比） |
 | `perf-scale-tmpfs` / `perf-scale-nvme` | 并发伸缩（1 → 32 线程） |
 | `perf-overview-tmpfs` / `perf-overview-nvme` | 开销分解：FUSE 机制 vs RewindFS 自己的工作 |
-
+| `threads-tradeoff` | 事件循环线程数的取舍：单路顺序读、8 路随机读、工作线程所在核心的频率 |
 | `realworld-overview` | 真实工具负载：相对原生的耗时倍数 |
 | `space-methods` | 同一批数据的多个版本要存多少：FastCDC 对比定长分块与文件级去重 |
 | `space-growth` | 挂载后实测：一版接一版写进去，逻辑大小与实际占用 |

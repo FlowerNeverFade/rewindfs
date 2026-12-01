@@ -97,6 +97,8 @@ pub struct Config {
     pub dashboard: Option<PathBuf>,
     /// 是否向内核申请 FUSE_AUTO_INVAL_DATA（默认否，仅用于对比实验）。
     pub auto_inval: bool,
+    /// 是否已向调度器申请高频："on" | "off" | "unavailable"（内核不支持）。
+    pub freq_hint: &'static str,
 }
 
 pub struct Shared {

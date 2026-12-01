@@ -69,6 +69,7 @@ pub fn api_call(sh: &Shared, method: &str, params: &Value) -> Result<Value> {
                 env.info.insert("endpoint".into(), json!(sh.cfg.endpoint));
                 env.info.insert("uptime_s".into(), json!(sh.started.elapsed().as_secs()));
                 env.info.insert("pid".into(), json!(sys::getpid()));
+                env.info.insert("freq_hint".into(), json!(sh.cfg.freq_hint));
             }
             "stats" => env.perf = Some(sh.perf.to_json()),
             _ => {}

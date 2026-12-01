@@ -32,6 +32,8 @@ pub struct MountArgs {
     pub cache_mb: usize,
     pub commit_idle_ms: u64,
     pub auto_inval: bool,
+    /// 向调度器申请高频（见 [`sys::request_high_frequency`]）。
+    pub boost: bool,
 }
 
 impl Default for MountArgs {
@@ -50,6 +52,7 @@ impl Default for MountArgs {
             cache_mb: 512,
             commit_idle_ms: 2000,
             auto_inval: false,
+            boost: true,
         }
     }
 }
@@ -80,6 +83,16 @@ pub fn run(args: MountArgs) -> Result<(), String> {
 
     // 守护进程化必须发生在创建任何线程之前。
     let mut ready = if args.foreground { None } else { sys::daemonize(&store.join("daemon.log")).map_err(|e| format!("daemonize: {e}"))? };
+    // 同样必须在创建任何线程之前：这个设置由之后创建的线程继承（事件循环线程、提交用的线程池、后台线程）。
+    let boost = if !args.boost {
+        // “关”就是关：把可能从父进程继承来的下限也清零。
+        let _ = sys::request_high_frequency(0);
+        "off"
+    } else if sys::request_high_frequency(1024).is_ok() {
+        "on"
+    } else {
+        "unavailable"
+    };
     let fail = |ready: &mut Option<std::fs::File>, msg: String| -> String {
         if let Some(pipe) = ready.as_mut() {
             let _ = writeln!(pipe, "rewind: {msg}");
@@ -149,6 +162,7 @@ pub fn run(args: MountArgs) -> Result<(), String> {
                 sync_interval: Duration::from_secs(1),
                 dashboard,
                 auto_inval: args.auto_inval,
+                freq_hint: boost,
             },
             started: Instant::now(),
             api_actor,
@@ -229,7 +243,13 @@ pub fn run(args: MountArgs) -> Result<(), String> {
         }
         None => print!("{banner}"),
     }
-    eprintln!("rewind: serving {} with {} FUSE threads, guardian mode {}", mountpoint.display(), args.threads, args.guard.as_str());
+    eprintln!(
+        "rewind: serving {} with {} FUSE threads, guardian mode {}, cpu frequency hint {}",
+        mountpoint.display(),
+        args.threads,
+        args.guard.as_str(),
+        boost
+    );
 
     // 事件循环：直到文件系统被卸载才返回；返回时 fuser 会调用 Filesystem::destroy（提交、落盘、检查点）。
     let res = session.run();

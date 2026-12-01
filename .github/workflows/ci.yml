@@ -20,6 +20,8 @@ jobs:
         run: cargo clippy $PKGS --all-targets -- -D warnings
       - name: Kernel tests (model-based, fault injection, API scenarios)
         run: cargo test -p rewind-core
+      - name: Adapter tests (process attribution, scheduler hint)
+        run: cargo test -p rewind-fuse
       - name: Build the daemon / CLI
         run: cargo build --release -p rewind-fuse
       - name: Build the WebAssembly kernel

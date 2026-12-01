@@ -70,23 +70,11 @@ class R:
         return None
 
 
-def build(s, results_dir):
-    r = R(s, results_dir)
-    m = s.get("machine") or {}
-    ver = (s.get("rewind_version") or "").splitlines()[0] if s.get("rewind_version") else "?"
-    hl = {k: v["value"] for k, v in (s.get("headline") or {}).items() if isinstance(v, dict)}
+def conclusions(s):
+    """第 0 节的要点（README 里的摘要用的是同一份）。"""
+    r = R(s, "")
     cor, core, crash = s.get("correctness") or {}, s.get("coretest") or {}, s.get("crash") or {}
-    rw, sp, tt, g, res = s.get("realworld") or {}, s.get("space") or {}, s.get("timetravel") or {}, s.get("guardian") or {}, s.get("resources") or {}
-
-    r.p("# RewindFS 测试与评测报告",
-        f"> 本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（{s.get('generated_at', '?')}），"
-        f"其中的数字没有一个是手抄的。被测版本：**{ver}**。数据状态：`{s.get('status')}`"
-        + (f"（{s.get('status_note')}）" if s.get("status_note") else "") + "。方法学、机器与复现步骤见 [`README.md`](README.md)。",
-        f"机器：{m.get('sockets', '?')} × {m.get('cpu_model', '?')}（{m.get('threads', '?')} 个逻辑核）、{m.get('mem_total_gb', '?')} GB 内存、"
-        f"Linux {m.get('kernel', '?')}；多人共用、没有 root。内存组的存储在 tmpfs 上，磁盘组在 NVMe 上的 ext4 里。")
-
-    # ── 结论 ──
-    r.p("## 0. 结论先行")
+    sp, tt, g = s.get("space") or {}, s.get("timetravel") or {}, s.get("guardian") or {}
     bullets = []
     if cor.get("difftest"):
         d = cor["difftest"]
@@ -96,7 +84,7 @@ def build(s, results_dir):
     if core:
         bullets.append(f"**崩溃一致性**：内核库层面 {n(core['power_loss_points'])} 个随机掉电点，违反“恢复结果是已提交历史的前缀、已确认的数据不丢”的 "
                        f"{core['power_loss_points'] - core['power_loss_ok']} 个"
-                       + (f"；挂载之后 {crash['total']['rounds']} 轮 kill -9 / 掉电（约一半的回合同时在做垃圾回收），违规文件 {crash['total']['violations']} 个。" if crash else "。"))
+                       + (f"；挂载之后 {crash['total']['rounds_checked']} 轮 kill -9 / 掉电（约一半的回合同时在做垃圾回收），违规文件 {crash['total']['violations']} 个。" if crash else "。"))
     if tt.get("sizes"):
         big = max(tt["sizes"], key=int)
         ra = tt["sizes"][big].get("restore_all")
@@ -114,8 +102,34 @@ def build(s, results_dir):
                        + (f"{g['benign']['total']} 种良性负载里 {len(g['benign']['false_alarms'])} 种被误报。" if g.get("benign") else ""))
     seq = r.ratio("perf.seq", op="seqwrite", bs="1M", pattern="text", backend="tmpfs")
     if seq and seq.get("rewind"):
-        bullets.append(f"**性能**：代价是真实的。内存盘上 1 MiB 块顺序写文本数据，RewindFS {n(seq['rewind'])} MiB/s，纯 FUSE 透传 {n(seq['passthru'])} MiB/s，原生 tmpfs {n(seq['native'])} MiB/s；"
-                       "多数元数据操作上，FUSE 机制本身（进出用户态）占了开销的大头，详见第 3 节。")
+        rwr = (s.get("realworld") or {}).get("ratios") or {}
+        rn = [q["rewind_over_native"] for q in rwr.values() if q.get("rewind_over_native")]
+        rp = [q["rewind_over_passthru"] for q in rwr.values() if q.get("rewind_over_passthru")]
+        real = (f"真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 {min(rn):.1f}×–{max(rn):.1f}×，其中大头是 FUSE 机制本身："
+                f"与一个什么都不做的 FUSE 透传文件系统相比，RewindFS 只慢 {(min(rp) - 1) * 100:.0f}%–{(max(rp) - 1) * 100:.0f}%。") if rn and rp else ""
+        bullets.append(f"**性能**：代价是真实的。{real}内存盘上 1 MiB 块顺序写文本数据，RewindFS {n(seq['rewind'])} MiB/s，纯 FUSE 透传 {n(seq['passthru'])} MiB/s，原生 tmpfs {n(seq['native'])} MiB/s；"
+                       "最吃亏的是每次写都 fsync 的小块写，详见第 3 节。")
+    return bullets
+
+
+def build(s, results_dir):
+    r = R(s, results_dir)
+    m = s.get("machine") or {}
+    ver = (s.get("rewind_version") or "").splitlines()[0] if s.get("rewind_version") else "?"
+    hl = {k: v["value"] for k, v in (s.get("headline") or {}).items() if isinstance(v, dict)}
+    cor, core, crash = s.get("correctness") or {}, s.get("coretest") or {}, s.get("crash") or {}
+    rw, sp, tt, g, res = s.get("realworld") or {}, s.get("space") or {}, s.get("timetravel") or {}, s.get("guardian") or {}, s.get("resources") or {}
+
+    r.p("# RewindFS 测试与评测报告",
+        f"> 本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（{s.get('generated_at', '?')}），"
+        f"其中的数字没有一个是手抄的。被测版本：**{ver}**。数据状态：`{s.get('status')}`"
+        + (f"（{s.get('status_note')}）" if s.get("status_note") else "") + "。方法学、机器与复现步骤见 [`README.md`](README.md)。",
+        f"机器：{m.get('sockets', '?')} × {m.get('cpu_model', '?')}（{m.get('threads', '?')} 个逻辑核）、{m.get('mem_total_gb', '?')} GB 内存、"
+        f"Linux {m.get('kernel', '?')}；多人共用、没有 root。内存组的存储在 tmpfs 上，磁盘组在 NVMe 上的 ext4 里。")
+
+    # ── 结论 ──
+    r.p("## 0. 结论先行")
+    bullets = conclusions(s)
     r.p("\n".join(f"- {b}" for b in bullets))
     r.p("不利的结果同样写在各节里，并在第 8 节集中列出。")
 
@@ -145,7 +159,7 @@ def build(s, results_dir):
                 rows.append([name, f"{a['runs_passed']} / {a['runs']}", n(a["undone_ops"]), a["conflicts_reported"], a["files_touched_by_both"], a["b_work_lost"], a["files_with_leftover_but_unreported"]])
             r.p(table(["模式", "通过", "撤销的操作数", "报告的冲突", "两者都改过的文件", "B 的工作丢失", "A 有残留却未报告"], rows))
             r.p("重叠模式下不可能“完全撤销”：A 的修改被 B 的修改压在下面时，撤销它就会毁掉 B 的工作。规则是只退到 B 最后留下的状态为止，并把撤不了的部分逐项报告——"
-                "最后一列是这条规则被违反的次数（在 M2.2 上它是 65，见第 7 节的缺陷 #2）。")
+                "最后一列是这条规则被违反的次数（修复之前它是 65，见第 7 节的缺陷 #2 与对照表）。")
         if core:
             r.p("### 1.3 内核库层面的测试战役（不经过 FUSE）",
                 f"评测工具直接链接 `rewind-core`，用自己的操作序列与参考实现再测一遍：{core['seeds']} 个种子全部通过；"
@@ -169,15 +183,16 @@ def build(s, results_dir):
             r.p(table(["故障模型", "回合数", "核对通过", "核对的已确认文件", "违规", "崩溃后挂载耗时中位数（ms）"], rows))
             r.p("`+gc` 表示负载进行的同时并发地做垃圾回收与检查点。文件的状态分布："
                 + "、".join(f"{k} {n(v)}" for k, v in crash["total"]["file_states"].items())
-                + "（durable = 就是最后确认的版本；newer = 确认之后又写成功了更新的版本；absent_ok = 从未确认过，不存在是允许的）。")
-            old = sections.load(os.path.join(results_dir, "m23"), "crash")
+                + "（durable = 就是最后确认的版本；newer = 确认之后又写成功了更新的版本；absent_ok = 从未确认过，不存在是允许的；"
+                "partial = 文件正被原地覆写时崩溃，内容是新版本的一段前缀——`O_TRUNC` 之后旧内容本就不再受保护，POSIX 允许，单独统计、不算违规）。")
+            old = sections.load(os.path.join(results_dir, "defects"), "crash-m2.3") or sections.load(os.path.join(results_dir, "m23"), "crash")
             if old:
                 bad = [x_ for x_ in old if x_.get("test") == "crash" and x_.get("round") and not (x_.get("verify") or {}).get("ok")]
                 tot = len([x_ for x_ in old if x_.get("test") == "crash" and x_.get("round")])
                 if bad:
                     viol = sum(((b.get("verify") or {}).get("check") or {}).get("violations") or 0 for b in bad)
                     r.p(f"**这项测试抓到过一个真实的缺陷。** 上一个版本（M2.3）上同样的测试，{tot} 轮里有 {len(bad)} 轮失败、共 {viol} 个已确认的文件不对，"
-                        f"失败的全部是“并发回收”的回合（原始记录在 `results/m23/crash.jsonl`）。根因是垃圾回收与“准备好了、还没提交”的写入之间的竞争，见第 7 节的缺陷 #5；"
+                        f"失败的全部是“并发回收”的回合（原始记录在 `results/defects/crash-m2.3.jsonl`）。根因是垃圾回收与“准备好了、还没提交”的写入之间的竞争，见第 7 节的缺陷 #5；"
                         "上表是修复之后、并且把并发回收的比例从四分之一提高到一半之后的结果。")
 
     # ── 3 性能 ──
@@ -191,6 +206,7 @@ def build(s, results_dir):
                  ("顺序读 1 MiB 块 · 重新挂载后首次读", "perf.seq", dict(op="seqread", bs="1M", pattern="text", cache="remount")),
                  ("4 KiB 随机读 · 未命中页缓存", "perf.rand", dict(op="randread", cache="miss")),
                  ("4 KiB 随机写", "perf.rand", dict(op="randwrite", fsync="end")),
+                 ("4 KiB 随机写 · 每次写都 fdatasync", "perf.rand", dict(op="randwrite", fsync="each")),
                  ("创建 4 KiB 文件", "perf.meta", dict(op="create", config="small4k")),
                  ("读 4 KiB 文件", "perf.meta", dict(op="read", config="small4k")),
                  ("stat", "perf.meta", dict(op="stat", config="empty")),
@@ -218,16 +234,88 @@ def build(s, results_dir):
             "- **大块顺序写是 RewindFS 自己的工作最重的地方**：每个字节要过内容定义分块、BLAKE3、LZ4，再追加进段文件并写日志。不可压缩数据是最坏情况（LZ4 白忙）。\n"
             "- **不开回写缓存是有意的取舍**：每个 `write()` 系统调用对应一次 FUSE 往返，小块写因此明显慢（4 KiB 块顺序写一行）。开启它内核会把自己当作文件大小与 mtime 的唯一权威，"
             "而恢复、撤销恰恰要在内核背后改文件；并且写请求里的进程号不再可靠，按进程归因会失效。\n"
-            "- **读路径每个块都校验 CRC32**（M2.3 起）：冷读不可压缩数据因此慢了约一成，换来的是磁盘上的数据坏了时得到一个明确的错误而不是错的内容。")
+            "- **读路径每个块都校验 CRC32**（M2.3 起）：冷读不可压缩数据因此慢了约一成，换来的是磁盘上的数据坏了时得到一个明确的错误而不是错的内容。\n"
+            "- **未命中缓存的读要解开一整个数据块**：数据块平均十几 KiB，随机读 4 KiB 也得把所在的块整个读出、校验、解压。内存盘上原生文件系统一次随机读不到 2 微秒，"
+            "这一行的倍数因此格外难看；放到真实的磁盘上（下表），介质本身的延迟占了主导，差距缩小到两三倍。这两行还受处理器调频的影响，见本节后面的线程数实验。\n"
+            "- **每次写都 fsync 的小块写是最吃亏的负载**：一次 `fsync` 就是一次完整的提交——读回并解压被改动处附近的旧块、重新分块、哈希、压缩、追加进段文件、写一条日志并落盘，合计约 1 毫秒。"
+            "这是“每次保存都是一个可以回去的版本”的直接代价，数据库式的负载（下面的 sqlite）因此最慢。")
         r.p(fig("perf-seq-tmpfs", "顺序读写吞吐"), fig("perf-meta-tmpfs", "元数据操作"), fig("perf-scale-tmpfs", "并发伸缩"),
             "磁盘组的图见 `figures/perf-*-nvme.*`；全部指标（含四分位距、延迟分位数、守护进程 CPU 时间）在 `results/summary.json` 的 `metrics` 与 `results/tables/perf.csv` 里。")
+    th = s.get("threads") or {}
+    tf = (th.get("findings") or {}).get("rewind")
+    if th.get("rewind") and tf and tf.get("seqread_1"):
+        cf = th.get("cpufreq") or {}
+        gov = "、".join(cf.get("governors") or {}) or "?"
+        best_cfg = tf["best_single_stream_config"]
+        best = th["rewind"][best_cfg]["workers"]
+        sr, pr = tf["seqread_1"], tf.get("randread_par") or {}
+        fq, hd = tf.get("freq_mhz_single_read") or {}, tf.get("handler_read_mean_us_single_read") or {}
+        pc = tf.get("pinned_control") or {}
+
+        def cell(kind, c, k, field="value", scale=1.0, d=0):
+            e = ((th.get(kind) or {}).get(c) or {}).get(k) or {}
+            v = e.get(field)
+            v = v.get("median") if isinstance(v, dict) else v
+            return "–" if v is None else n(v * scale, d)
+        rows, prows = [], []
+        for c in th.get("order") or []:
+            w = (th["rewind"].get(c) or {}).get("workers")
+            name = f"{w}" + ("（默认）" if c == "w8" else "") if "@" not in c else f"{w}，绑在 {len((th['rewind'].get(c) or {}).get('pinned_cpus') or [])} 个核上"
+            rows.append([name, cell("rewind", c, "seqread_1"), cell("rewind", c, "seqread_1", "handler_read_mean_us"), cell("rewind", c, "seqread_1", "freq_mhz"),
+                         cell("rewind", c, "randread_1"), cell("rewind", c, "randwrite_1"), cell("rewind", c, "seqread_par"), cell("rewind", c, "randread_par"),
+                         cell("rewind", c, "seqwrite_par")])
+            prows.append([name, cell("passthru", c, "seqread_1"), cell("passthru", c, "seqread_1", "freq_mhz"), cell("passthru", c, "randread_1"),
+                          cell("passthru", c, "randwrite_1"), cell("passthru", c, "seqread_par"), cell("passthru", c, "randread_par"), cell("passthru", c, "seqwrite_par")])
+        r.p("### 线程数与 CPU 调频：一处需要解释的结果",
+            "上面两张表里，“重新挂载后首次读”与“未命中页缓存的随机读”两行上 RewindFS 比透传慢得多。排查这两行时发现，慢的一部分并不来自 RewindFS 的代码，而是**同样的代码在这台机器上被放慢了**。"
+            "下面的实验只改一个参数——FUSE 事件循环的线程数（`rewind mount --threads`，默认 8；透传对照组用同样的值）。读都是重新挂载后首次访问的口径，“8 路”是 8 个线程各读写自己的文件，"
+            "“同步随机写”是每写 4 KiB 就 fdatasync 一次（数据库式的负载）。",
+            "**RewindFS**",
+            table(["事件循环线程数", "单路顺序读（MiB/s）", "每个读请求的处理耗时（µs）", "工作线程所在核心的频率（MHz）", "单路随机读（次/秒）", "单路同步随机写（次/秒）",
+                   "8 路顺序读（MiB/s）", "8 路随机读（次/秒）", "8 路顺序写（MiB/s）"], rows),
+            "**纯 FUSE 透传**",
+            table(["事件循环线程数", "单路顺序读（MiB/s）", "工作线程所在核心的频率（MHz）", "单路随机读（次/秒）", "单路同步随机写（次/秒）", "8 路顺序读（MiB/s）", "8 路随机读（次/秒）",
+                   "8 路顺序写（MiB/s）"], prows),
+            fig("threads-tradeoff", "事件循环线程数的取舍"))
+        paras = []
+        if sr["ratio"] >= 1.2 and best != 8:
+            paras.append(f"- **线程少了，单路读反而快**：{best} 个线程时单路顺序读 {n(sr['at_best_single'])} MiB/s，默认的 8 个线程时 {n(sr['default'])} MiB/s，相差 {x(sr['ratio'])}。"
+                         + (f"守护进程内部统计的 read 处理函数平均耗时从每个请求 {n(hd['default'])} µs 降到 {n(hd['at_best_single'])} µs——而它做的是完全相同的工作（同一个二进制、同一份数据、同样的请求）。"
+                            if hd.get("default") and hd.get("at_best_single") else ""))
+            if fq.get("default") and fq.get("at_best_single"):
+                paras.append(f"- **原因是处理器调频**：这台服务器的调频策略是 `{gov}`（按负载升降频，{cf.get('min_mhz', '?')}–{cf.get('max_mhz', '?')} MHz）。"
+                             "内核把 FUSE 请求派给在 `/dev/fuse` 上等待的线程时先来先服务，也就是轮流：单路负载的请求一个接一个地到，8 个线程各干八分之一的活，"
+                             "每个核心都是“忙一下、歇很久”，调频策略看到的负载很低，不给升频。测量期间每 5 ms 采样一次守护进程里正在运行的线程所在核心的频率："
+                             f"8 个线程时平均 {n(fq['default'])} MHz，{best} 个线程时 {n(fq['at_best_single'])} MHz。")
+            if pc.get("seqread_1"):
+                same = pc["seqread_1"] >= 0.8 * sr["at_best_single"]
+                paras.append(f"- **对照**：仍然开 8 个线程，但用 `taskset` 把守护进程绑在 2 个核上（线程数不变，只让核心保持繁忙）：单路顺序读 {n(pc['seqread_1'])} MiB/s，"
+                             f"频率 {n(pc.get('freq_mhz_single_read'))} MHz"
+                             + (f"，与 {best} 个线程时相当。起作用的不是线程数本身，而是这些线程有没有把核心持续用起来。" if same else "。"))
+            if pr.get("default") and pr.get("at_best_single"):
+                paras.append(f"- **并发负载的方向正相反**：8 路随机读在 8 个线程时 {n(pr['default'])} 次/秒，{best} 个线程时只有 {n(pr['at_best_single'])} 次/秒。"
+                             f"默认值 8 是偏向并发的取舍；以单路读写为主、又开着节能调频的机器上，可以用 `rewind mount --threads {best}`。"
+                             "更好的办法是让空闲的线程不参与轮转（后进先出地唤醒），这需要自己实现事件循环，列为后续工作。")
+            ps = [v for c in th.get("order") or [] if "@" not in c
+                  for v in [((((th.get("passthru") or {}).get(c) or {}).get("seqread_1") or {}).get("value") or {}).get("median")] if v]
+            if ps and max(ps) / min(ps) < 1.3:
+                paras.append(f"- **透传对照组几乎不受影响**（单路顺序读在各线程数下是 {n(min(ps))}–{n(max(ps))} MiB/s）：它每个请求只做一次内存拷贝；RewindFS 每个请求要解压、校验几十个数据块，是计算密集的，对频率敏感。"
+                             "所以上面两张表里“其中 RewindFS 自己”一列，在单路冷读与单路随机读两行上包含了被调频放大的部分；在关闭节能调频的机器上差距应当更小——我们没有权限修改调频策略，这一点没有直接验证。")
+        else:
+            paras.append(f"- 在这组测量里，线程数对单路顺序读的影响不大（最快的配置是 {best} 个线程，{n(sr['at_best_single'])} MiB/s；默认的 8 个线程 {n(sr['default'])} MiB/s）。")
+        r.p("\n".join(paras))
     if rw.get("ratios"):
         r.p("### 真实工具负载")
         names = {"untar": "解包 Linux 6.6.1 源码树（约 8 万个文件）、打包读遍、find、rm -rf", "git": "git：建库、两次提交、来回 checkout、repack、fsck",
                  "cargo": "cargo build：48 个模块的 Rust 工程", "sqlite": "sqlite：两种日志模式下的批量事务（每次提交都 fsync）", "cp": "cp -a、grep、rm -rf（9 千个文件）"}
         rows = [[names.get(w, w), f"{q['native_secs']:.1f}", f"{q['passthru_secs']:.1f}" if q.get("passthru_secs") else "–", f"{q['rewind_secs']:.1f}",
-                 x(q.get("passthru_over_native")), x(q.get("rewind_over_native"))] for w, q in sorted(rw["ratios"].items(), key=lambda kv: list(names).index(kv[0]) if kv[0] in names else 99)]
-        r.p(table(["负载", "原生（秒）", "FUSE 透传（秒）", "RewindFS（秒）", "透传 ÷ 原生", "RewindFS ÷ 原生"], rows))
+                 x(q.get("passthru_over_native")), x(q.get("rewind_over_native")), x(q.get("rewind_over_passthru"), 2)]
+                for w, q in sorted(rw["ratios"].items(), key=lambda kv: list(names).index(kv[0]) if kv[0] in names else 99)]
+        r.p(table(["负载", "原生（秒）", "FUSE 透传（秒）", "RewindFS（秒）", "透传 ÷ 原生", "RewindFS ÷ 原生", "RewindFS ÷ 透传"], rows))
+        rp = [q["rewind_over_passthru"] for q in rw["ratios"].values() if q.get("rewind_over_passthru")]
+        if rp:
+            r.p(f"最后一列是 RewindFS 自己的代价：与一个什么都不做的 FUSE 文件系统相比，慢 {(min(rp) - 1) * 100:.0f}%–{(max(rp) - 1) * 100:.0f}%。"
+                "前面两列的大头——几倍的减速——是每个请求进出一次用户态的代价，任何 FUSE 文件系统都要付。")
         r.p(fig("realworld-overview", "真实工具负载"),
             f"每个负载同时是兼容性测试：解包结果与参考解包逐项一致（含 mtime）、git fsck 通过、编出来的程序能运行、sqlite 完整性检查通过——全部检查项通过：**{'是' if rw.get('all_checks_pass') else '否'}**；"
             f"git 提交哈希、程序输出、sqlite 查询结果在三类对象上完全相同：**{'是' if rw.get('crosscheck_consistent') else '否'}**。"
@@ -329,7 +417,7 @@ def build(s, results_dir):
     r.p("## 7. 评测与使用中发现、并已修复的缺陷",
         "内核自带 88 项测试，发布前全部通过。下面这些问题是它们没有抓到、由独立的测试或真实使用抓到的——每一个都留下了回归测试。",
         table(["#", "现象", "怎么发现的", "根因", "修复版本"], [
-            ["1", "`restore` 返回后立刻读，可能读到恢复之前的内容（10,000 次读里 694 次）", "差分测试：恢复后立即比较目录树", "内核缓存的失效通知是异步送出的，命令先返回了", "M2.2"],
+            ["1", "`restore` 返回后立刻读，可能读到恢复之前的内容（复现脚本里约 5% 的读，见下面的对照表）", "差分测试：恢复后立即比较目录树", "内核缓存的失效通知是异步送出的，命令先返回了", "M2.2"],
             ["2", "两个进程交错修改同一个文件时，撤销其中一个：没撤掉的部分没有报告为冲突（20 个种子里 65 个文件），“已撤销的操作数”还把它们算了进去", "按进程撤销的重叠模式测试", "只处理了“最后一个版本是别人的”这一种情况", "M2.3"],
             ["3", "超过 255 字节的文件名返回 ENOENT 而不是 ENAMETOOLONG", "差分测试：errno 与 tmpfs 不一致", "LOOKUP 路径没有检查名字长度", "M2.3"],
             ["4", "`rewind umount` 在守护进程是别人的子进程时白等 60 秒", "评测编排脚本自己踩到", "把僵尸进程当成了还活着", "M2.3"],
@@ -339,6 +427,50 @@ def build(s, results_dir):
         ]),
         "缺陷 #5 值得多说一句：去重、垃圾回收、保守的崩溃恢复——三个各自正确的机制，在读锁与写锁之间的缝隙里组合出了错误。内核自己的测试是单线程的，“准备”和“提交”在同一次调用里完成，"
         "原理上测不到；它是被一个独立设计的、把“并发回收”当作随机维度的崩溃测试抓到的。修复之后的不变式是“已提交的版本只引用仓库里确实存在的块”，由提交时的复查保证。")
+
+    # 修复前后对照：同一个复现脚本 / 同一项测试，分别跑在修复之前的版本与当前版本上（原始记录在 results/defects/）
+    dd = os.path.join(results_dir, "defects")
+    ev = []
+    stale = sections.load(dd, "restore-stale-read")
+    b = next((e["result"] for e in stale if e.get("which") == "before"), None)
+    a = next((e["result"] for e in stale if e.get("which") == "after"), None)
+    if a and b:
+        ev.append(["#1", "`restore` 一返回就把刚恢复的文件全部读一遍（`harness/repro/restore_stale_read.py`）",
+                   f"{n(b['reads'])} 次读里 **{n(b['stale_content'])}** 次读到恢复之前的内容（{b['iterations']} 轮里 {b['rounds_with_any_problem']} 轮出现）",
+                   f"{n(a['reads'])} 次读里 **{a['stale_content']}** 次"])
+    uo = [e for e in sections.load(dd, "undo-overlap-m2.1") if e.get("test") == "undotest" and e.get("overlap")]
+    cur = (cor.get("undotest") or {}).get("overlap")
+    if uo and cur:
+        sm = lambda k: sum((e.get("shared") or {}).get(k) or 0 for e in uo)  # noqa: E731
+        ev.append(["#2", "两个进程交错修改同一批文件，撤销其中一个（`correctness.py` 的重叠模式）",
+                   f"{len(uo)} 个种子：A 的修改有残留的文件 {sm('residue_of_a_remaining')} 个，其中 **{sm('not_reported')}** 个没有报告为冲突",
+                   f"{cur['runs']} 个种子：有残留却没有报告的文件 **{cur['files_with_leftover_but_unreported']}** 个（如实报告的冲突 {cur['conflicts_reported']} 处）"])
+    oc = [e for e in (sections.load(dd, "crash-m2.3") or sections.load(os.path.join(results_dir, "m23"), "crash")) if e.get("test") == "crash" and e.get("round")]
+    if oc and crash:
+        bad = [e for e in oc if not (e.get("verify") or {}).get("ok")]
+        viol = sum(((e.get("verify") or {}).get("check") or {}).get("violations") or 0 for e in bad)
+        ev.append(["#5", "负载进行中并发回收，然后 kill -9 / 掉电（`crash.py`）", f"{len(oc)} 轮里 **{len(bad)}** 轮核对失败，共 {viol} 个已确认的文件不对",
+                   f"{crash['total']['rounds_ok']} 轮核对通过，违规文件 **{crash['total']['violations']}** 个（并发回收的回合从四分之一加到了一半）"])
+    gb = [e for e in sections.load(os.path.join(dd, "guardian-before", "raw"), "guardian") if e.get("test") == "detect"]
+    now = {f["form"]: f for f in (g.get("detect") or {}).get("forms") or []}
+    for form in ("per-file-process", "detached-process", "separate-8", "truncate-first"):
+        rs = [e for e in gb if e.get("form") == form]
+        f = now.get(form)
+        if not rs or not f:
+            continue
+        det = sum(1 for e in rs if e.get("detected"))
+        over = max(e.get("files_overwritten") or 0 for e in rs)
+        lost = max(e.get("files_lost_after_recovery") or 0 for e in rs)
+        if det == 0:
+            before = f"{len(rs)} 次试验都没有告警，{over} 个文件全部被改写（事后 `restore` 可以全部找回）"
+        else:
+            before = f"{det} / {len(rs)} 次告警" + (f"，但自动回滚之后仍有 **{lost}** 个文件没有恢复（要再手动 `restore`）" if lost else "")
+        st = f["files_overwritten_before_denial"]
+        ev.append(["—", f"Guardian：{f['what']}（`guardian.py`）", before,
+                   f"{f['detected']} / {f['trials']} 次被拦住，拦住之前改写 {st['median']:g} 个文件，恢复后丢失 **{f['files_lost_after_recovery']}** 个" if st else "–"])
+    if ev:
+        r.p("### 修复前后对照", "同一个复现脚本或同一项测试，分别跑在修复之前的那个版本和当前版本上。原始记录在 `results/defects/`，复现办法见 `bench/defects.sh`。",
+            table(["#", "测试", "修复之前", "当前版本"], ev))
 
     # ── 8 局限 ──
     r.p("## 8. 不利的结果与局限（集中列出）",
@@ -357,6 +489,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary", default=os.path.join(BENCH, "results", "summary.json"))
     ap.add_argument("--out", default=os.path.join(BENCH, "REPORT.md"))
+    ap.add_argument("--readme", default=None, help="同时改写这个 README 里 <!-- BENCH:START --> 与 <!-- BENCH:END --> 之间的摘要")
+    ap.add_argument("--force", action="store_true", help="summary 的 status 不是 complete 时也改写 README")
     args = ap.parse_args()
     with open(args.summary, encoding="utf-8") as f:
         s = json.load(f)
@@ -364,6 +498,24 @@ def main():
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     print(f"{args.out}: {len(text.splitlines())} lines")
+    if args.readme:
+        # 仓库首页 README 里的评测摘要：与报告第 0 节是同一份要点
+        if s.get("status") != "complete" and not args.force:
+            print(f"README not touched: summary status is {s.get('status')!r} (use --force to override)")
+            return
+        ver = (s.get("rewind_version") or "?").splitlines()[0].split()
+        block = ["<!-- BENCH:START -->", "## 评测结果摘要", "",
+                 f"被测版本 **{ver[0]}**（{' '.join(ver[3:5])}）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；"
+                 "原始记录在 [`bench/results/`](bench/results)，每个数字都可以用 `bench/` 下的脚本重新得到。", ""]
+        block += [f"- {b}".replace("详见第 3 节", "详见评测报告第 3 节") for b in conclusions(s)]
+        block += ["", "![开销分解：FUSE 机制与 RewindFS 自己的工作各占多少](bench/figures/perf-overview-tmpfs.light.png)", "",
+                  "![回到过去要多久](bench/figures/timetravel-scale.light.png)", "<!-- BENCH:END -->"]
+        with open(args.readme, encoding="utf-8") as f:
+            t = f.read()
+        i, j = t.index("<!-- BENCH:START -->"), t.index("<!-- BENCH:END -->") + len("<!-- BENCH:END -->")
+        with open(args.readme, "w", encoding="utf-8", newline="\n") as f:
+            f.write(t[:i] + "\n".join(block) + t[j:])
+        print(f"{args.readme}: benchmark summary block rewritten")
 
 
 if __name__ == "__main__":

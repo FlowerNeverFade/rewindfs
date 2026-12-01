@@ -307,13 +307,18 @@ def fig_perf_overview(d, mode, backend="tmpfs"):
     for i, (name, nat, pas, rew) in enumerate(rows):
         sp, sr = nat / pas, (nat / rew) if rew else None
         ax.plot([1, sp], [i, i], color=t["passthru"], linewidth=2.0, zorder=3, solid_capstyle="butt")
-        if sr:
+        # RewindFS 比透传还快的行（它的读缓存 / 目录缓存起了作用）：没有“额外的代价”可画，橙点落在紫线上，数字标在下方
+        faster = bool(sr) and sr < sp * 0.97
+        if sr and not faster:
             ax.plot([sp, sr], [i, i], color=t["rewind"], linewidth=2.0, zorder=3, solid_capstyle="butt")
         T.dot(ax, 1, i, t["native"], t, size=7.5)
         T.dot(ax, sp, i, t["passthru"], t)
         if sr:
             T.dot(ax, sr, i, t["rewind"], t)
-            ax.annotate(f"{sr:.1f}×", (sr, i), xytext=(8, 0), textcoords="offset points", ha="left", va="center", fontsize=8.6, color=t["text1"])
+            if faster:
+                ax.annotate(f"{sr:.1f}×", (sr, i), xytext=(0, -8), textcoords="offset points", ha="center", va="top", fontsize=8.6, color=t["text1"])
+            else:
+                ax.annotate(f"{sr:.1f}×", (sr, i), xytext=(8, 0), textcoords="offset points", ha="left", va="center", fontsize=8.6, color=t["text1"])
             ax.annotate(f"{sp:.1f}×", (sp, i), xytext=(0, 7), textcoords="offset points", ha="center", va="bottom", fontsize=8.0, color=t["text2"])
         else:
             ax.annotate(f"{sp:.1f}×", (sp, i), xytext=(8, 0), textcoords="offset points", ha="left", va="center", fontsize=8.6, color=t["text1"])

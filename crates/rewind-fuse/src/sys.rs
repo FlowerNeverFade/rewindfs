@@ -115,6 +115,54 @@ pub fn stop_requested() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
+/// 告诉按负载调频的内核：调用它的线程——以及此后由它创建的所有线程，这个设置会被继承——一运行就需要高频。
+///
+/// FUSE 守护进程的工作线程是“突发”的：处理一个请求只要几十微秒到几毫秒，然后睡很久；内核又把请求**轮流**派给
+/// 在 `/dev/fuse` 上等待的线程。调度器按线程的历史利用率给核心选频率（schedutil），这样的线程利用率永远很低，
+/// 它所在的核心就一直停在最低频，解压、校验、哈希这些计算因此慢两三倍（评测报告第 3 节量过）。
+/// `uclamp.min` 是内核为这种情形准备的提示：把“利用率的下限”设为 `min_util`（0–1024），调频时就按这个下限算。
+/// 需要 Linux 5.3+ 且内核带 `CONFIG_UCLAMP_TASK`；普通用户可以对自己的线程设置。不支持时返回错误，调用方忽略即可
+/// （不用 schedutil 的机器上它没有任何效果，也没有坏处）。
+pub fn request_high_frequency(min_util: u32) -> io::Result<()> {
+    /// `struct sched_attr`（include/uapi/linux/sched/types.h），到 `sched_util_max` 为止共 56 字节。
+    #[repr(C)]
+    struct SchedAttr {
+        size: u32,
+        sched_policy: u32,
+        sched_flags: u64,
+        sched_nice: i32,
+        sched_priority: u32,
+        sched_runtime: u64,
+        sched_deadline: u64,
+        sched_period: u64,
+        sched_util_min: u32,
+        sched_util_max: u32,
+    }
+    const SCHED_FLAG_KEEP_POLICY: u64 = 0x08;
+    const SCHED_FLAG_KEEP_PARAMS: u64 = 0x10;
+    const SCHED_FLAG_UTIL_CLAMP_MIN: u64 = 0x20;
+    let attr = SchedAttr {
+        size: std::mem::size_of::<SchedAttr>() as u32,
+        sched_policy: 0,
+        // 只改利用率下限；调度策略、优先级、nice 值一概不动。
+        sched_flags: SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN,
+        sched_nice: 0,
+        sched_priority: 0,
+        sched_runtime: 0,
+        sched_deadline: 0,
+        sched_period: 0,
+        sched_util_min: min_util.min(1024),
+        sched_util_max: 0,
+    };
+    // SAFETY: attr 是栈上一个布局与内核约定一致的结构体，调用期间有效，内核只读它；pid 0 表示当前线程。
+    let rc = unsafe { libc::syscall(libc::SYS_sched_setattr, 0 as libc::pid_t, &attr as *const SchedAttr, 0 as libc::c_uint) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// 守护进程化：fork 出子进程在后台运行，父进程等待子进程报告“挂载成功 / 失败”。
 ///
 /// 必须在创建任何线程之前调用。在子进程里返回 `Some(通知父进程用的管道)`；
@@ -267,4 +315,31 @@ pub fn proc_start_ms(starttime: u64) -> i64 {
         (btime, if hz > 0 { hz } else { 100 })
     });
     btime * 1000 + starttime as i64 * 1000 / hz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 读回当前线程的 uclamp.min（`sched_getattr`；结构体布局见 [`request_high_frequency`]）。
+    fn current_util_min() -> Option<u32> {
+        let mut buf = [0u32; 14];
+        // SAFETY: buf 是 56 字节的可写缓冲，我们告诉内核的长度也是 56。
+        let rc = unsafe { libc::syscall(libc::SYS_sched_getattr, 0 as libc::pid_t, buf.as_mut_ptr(), 56 as libc::c_uint, 0 as libc::c_uint) };
+        (rc == 0).then(|| buf[12])
+    }
+
+    #[test]
+    fn the_frequency_hint_is_set_inherited_and_can_be_cleared() {
+        // 不支持 uclamp 的内核上这个调用返回错误，守护进程照常运行；只在支持时检查效果。
+        if request_high_frequency(1024).is_err() {
+            return;
+        }
+        assert_eq!(current_util_min(), Some(1024));
+        // 之后创建的线程继承这个设置：事件循环线程、提交用的线程池都是这样得到它的。
+        let child = std::thread::spawn(current_util_min).join().unwrap();
+        assert_eq!(child, Some(1024));
+        request_high_frequency(0).unwrap();
+        assert_eq!(current_util_min(), Some(0));
+    }
 }

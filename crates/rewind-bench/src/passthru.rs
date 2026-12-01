@@ -1365,6 +1365,7 @@ pub fn main(argv: &[String]) {
             "noatime",
             "cache-symlinks",
             "no-auto-inval",
+            "boost",
             "powerloss",
             "verbose",
         ],
@@ -1372,7 +1373,7 @@ pub fn main(argv: &[String]) {
     if a.pos.len() != 2 {
         die("usage: rwbench passthru <backing-dir> <mountpoint> [--threads N] [--ttl-ms N] [--writeback] \
              [--direct-io] [--keep-cache] [--readdirplus] [--parallel-dirops] [--xattr] [--atomic-trunc] \
-             [--clone-fd] [--default-permissions] [--noatime] [--cache-symlinks] [--max-readahead BYTES] [--powerloss [--pl-seed N] [--pl-report FILE]] [--max-write BYTES] [--max-background N] [--verbose]");
+             [--clone-fd] [--default-permissions] [--noatime] [--cache-symlinks] [--boost] [--max-readahead BYTES] [--powerloss [--pl-seed N] [--pl-report FILE]] [--max-write BYTES] [--max-background N] [--verbose]");
     }
     let opts = PassOpts {
         ttl: Duration::from_millis(a.u64_or("ttl-ms", 1000)),
@@ -1391,6 +1392,28 @@ pub fn main(argv: &[String]) {
         verbose: a.flag("verbose"),
         powerloss: a.flag("powerloss").then(|| (a.u64_or("pl-seed", 1), a.str("pl-report").map(std::path::PathBuf::from))),
     };
+    if a.flag("boost") {
+        // 与 RewindFS 守护进程完全相同的调度提示（rewind-fuse 的 sys::request_high_frequency）：对当前线程设置
+        // uclamp.min = 1024，此后创建的线程（事件循环线程）都会继承。必须在创建任何线程之前。
+        #[repr(C)]
+        struct SchedAttr {
+            size: u32,
+            policy: u32,
+            flags: u64,
+            nice: i32,
+            priority: u32,
+            runtime: u64,
+            deadline: u64,
+            period: u64,
+            util_min: u32,
+            util_max: u32,
+        }
+        let attr = SchedAttr { size: 56, policy: 0, flags: 0x08 | 0x10 | 0x20, nice: 0, priority: 0, runtime: 0, deadline: 0, period: 0, util_min: 1024, util_max: 0 };
+        let rc = unsafe { libc::syscall(libc::SYS_sched_setattr, 0 as libc::pid_t, &attr as *const SchedAttr, 0 as libc::c_uint) };
+        if rc != 0 {
+            eprintln!("rwbench passthru: --boost is not available here: {}", std::io::Error::last_os_error());
+        }
+    }
     unsafe { libc::signal(libc::SIGUSR2, stats_on_signal as usize) };
     std::thread::spawn(|| loop {
         if STATS_SIGNAL.swap(false, Ordering::SeqCst) {

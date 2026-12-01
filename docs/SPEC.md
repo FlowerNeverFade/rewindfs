@@ -379,6 +379,8 @@ rewind mount <store> <mountpoint> [选项]      # 挂载（默认转入后台；
     --commit-idle <ms>   写入停顿多久后自动提交为一个版本（默认 2000）
     --cache-mb <n>       数据块缓存大小（默认 512）
     --no-compress        不压缩
+    --auto-inval         申请 FUSE_AUTO_INVAL_DATA（默认不开；用于对比实验，见 6.1）
+    --no-boost           不向调度器申请高频（默认申请，见 6.1；M2.5 起）
     -f, --foreground     前台运行
 rewind umount <mountpoint>                    # 提交、落盘、卸载，并等守护进程退出
 
@@ -421,6 +423,16 @@ rewind dashboard                              # 打印仪表盘地址
   `FUSE_DO_READDIRPLUS` + `FUSE_READDIRPLUS_AUTO`、`FUSE_CACHE_SYMLINKS`；
   `max_write` = `max_readahead` = 1 MiB，`max_background` = 64；每个线程一个克隆的 `/dev/fuse` 描述符（`clone_fd`）。
   打开文件时返回 `FOPEN_KEEP_CACHE`；目录项与属性的缓存时间 60 s（历史视图 300 s）。
+- **向调度器申请高频**（M2.5 起，默认开，`--no-boost` 关闭）：内核把请求派给在 `/dev/fuse` 上等待的线程时
+  先来先服务，也就是轮流；守护进程的每个线程因此都是“忙一下、歇很久”。在按负载调频的机器上（`schedutil`），
+  调度器按线程的历史利用率给核心选频率，这样的线程所在的核心一直停在最低频，解压、校验、哈希、分块这些计算
+  被放慢两三倍。守护进程启动时对自己设置 `uclamp.min = 1024`（`sched_setattr`，Linux 5.3+ 且内核带
+  `CONFIG_UCLAMP_TASK`，普通用户可用），此后创建的线程全部继承。内核不支持时自动跳过；不用 `schedutil` 的机器上
+  它没有效果也没有坏处。`rewind status --json` 的 `info.freq_hint` 报告 `on` / `off` / `unavailable`。
+- **事件循环线程数**（`--threads`，默认 min(核数, 8)）是并发与单路之间的取舍：线程多，并发负载的吞吐高；
+  单路负载下线程少反而快（请求集中在少数几个线程上，核心更“热”）。默认值偏向并发；以单路读写为主时可以调小。
+  量化结果与对照实验见 `bench/REPORT.md` 第 3 节“线程数与 CPU 调频”。让空闲线程不参与轮转需要自己实现事件循环
+  （fuser 的线程池是固定的），列为后续工作。
 - **页缓存只靠显式失效，不开 `FUSE_AUTO_INVAL_DATA`**（M2.1 起；`--auto-inval` 可以打开它做对比实验）：
   开启后，内核在 `write()` 时自己更新的 mtime 与用户态随后报告的 mtime 取自不同的时钟读数，几乎必然不相等，
   于是刚写进页缓存的数据会在下一次 `getattr` 时被整个丢弃、再经 FUSE 读一遍（Linux `fuse_change_attributes`）。
@@ -430,7 +442,8 @@ rewind dashboard                              # 打印仪表盘地址
   “最后一次写入的时间”，不会在提交时跳变。
 - **恢复类操作“返回即可见”**（M2.2 起）：`restore` / `undo` / `guardian.rollback` 的 API（以及对应的命令）
   要等内核把本次事务的失效通知全部处理完才应答。此前通知是异步送出的，调用返回后的几毫秒内仍可能读到恢复前的
-  页缓存，或在被挪回原处的目录上得到一次 `ESTALE`（评测会话的缺陷报告 #1：10,000 次读里约 7%–9% 读到旧内容）。
+  页缓存，或在被挪回原处的目录上得到一次 `ESTALE`（评测的缺陷报告 #1：10,000 次读里约 5%–9% 读到旧内容，各次运行不同；
+  存档的那次对照是 491 次对 0 次，见 `bench/REPORT.md` 第 7 节）。
   做法：通知线程的队列里放一个带回执的“栅栏”，API 线程在不持有任何锁的情况下等回执。代价是恢复一千个文件
   多等约 15 ms。在 FUSE 请求处理线程里产生的失效（Guardian 的自动回滚、被拒绝的提交）仍然异步发送 ——
   在那里等待会与内核持有的目录锁形成死锁。

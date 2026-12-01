@@ -40,6 +40,7 @@ RewindFS —— 给文件系统一颗后悔药
       --cache-mb <n>       数据块缓存大小（默认 512）
       --no-compress        不压缩
       --auto-inval         申请 FUSE_AUTO_INVAL_DATA（默认不开；用于对比实验）
+      --no-boost           不向调度器申请高频（默认申请：对自己的线程设置 uclamp.min）
       -f, --foreground     前台运行
   rewind umount <mountpoint>
 
@@ -96,6 +97,7 @@ fn cmd_mount(a: &Args) -> Result<(), String> {
     }
     m.compress = !a.flag(&["no-compress"]);
     m.auto_inval = a.flag(&["auto-inval"]);
+    m.boost = !a.flag(&["no-boost"]);
     m.foreground = a.flag(&["f", "foreground"]);
     mount::run(m)
 }

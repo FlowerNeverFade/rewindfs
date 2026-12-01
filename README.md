@@ -155,13 +155,13 @@ rewind gc --keep 7d                                        只保留最近一段
 | Guardian | 写入内容的熵、与上一版本的共享率、文件类型是否丢失、涉及文件数与速率 → 评分 → 熔断。评分沿“作业 → 启动它的作业 → 进程树的顶 → 登录会话（cgroup）”逐层累计，把一次批量改写拆给许多进程、甚至让它们脱离进程树也躲不过去；回滚只撤销做了那些事的作业。 | [`guardian.rs`](crates/rewind-core/src/guardian.rs) |
 | 进程归因 | 处理请求时读 `/proc/<pid>`，沿父进程链登记成进程树；登录 shell 直接启动的每条命令是一个“作业”。 | [`shared.rs`](crates/rewind-fuse/src/shared.rs) |
 
-设计规格与接口契约见 [`docs/SPEC.md`](docs/SPEC.md)；更多原理图在 [`assets/figures/`](assets/figures)。
+设计规格与接口契约见 [`docs/SPEC.md`](docs/SPEC.md)；每一版改了什么、为什么改，见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)；更多原理图在 [`assets/figures/`](assets/figures)。
 
 ## 测试
 
 ```bash
 cargo test -p rewind-core            # 内核：88 项，约 10 秒
-bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（57 项）
+bash scripts/check.sh                # 格式 → clippy → 内核与适配层测试 → release 构建 → 真实挂载冒烟测试（57 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
 

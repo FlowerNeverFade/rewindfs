@@ -148,7 +148,7 @@ def crash(raw):
             for k, n in (c.get("classes") or {}).items():
                 classes[k] += n
         return {
-            "rounds": len(rs), "rounds_ok": sum(1 for v in ver if v.get("ok")),
+            "rounds": len(rs), "rounds_checked": sum(1 for r in rs if r.get("verify")), "rounds_ok": sum(1 for v in ver if v.get("ok")),
             "acknowledged_files_checked": sum(c.get("acknowledged_files") or 0 for c in chk),
             "violations": sum(c.get("violations") or 0 for c in chk),
             "file_states": dict(sorted(classes.items())),
@@ -416,6 +416,106 @@ def guardian(raw):
     return out
 
 
+# ───────────────────────────── 线程数与调频 ─────────────────────────────
+
+THREAD_OPS = ("seqwrite_1", "seqwrite_par", "seqread_1", "randread_1", "seqread_par", "randread_par", "randwrite_1")
+
+
+def threads(raw):
+    rows = load(raw, "threads")
+    th = [r for r in rows if r.get("test") == "threads"]
+    if not th:
+        return None
+    meta = next((r for r in rows if r.get("test") == "_meta"), {})
+    order = [c["config"] for c in meta.get("configs") or []] or sorted({r["config"] for r in th})
+    cfg = {c["config"]: c for c in meta.get("configs") or []}
+    by = defaultdict(list)
+    for r in th:
+        by[(r["kind"], r["config"], f"{r['op']}_{'1' if r['streams'] == 1 else 'par'}")].append(r)
+    kinds = {}
+    for kind in ("passthru", "rewind"):
+        per = {}
+        for c in order:
+            d = {}
+            for k in THREAD_OPS:
+                rs = by.get((kind, c, k))
+                if not rs:
+                    continue
+                rand = k.startswith("rand")
+                e = {"value": stat([r["iops"] if rand else r["mib_per_sec"] for r in rs]), "unit": "IOPS" if rand else "MiB/s",
+                     "freq_mhz": med([(r.get("freq") or {}).get("mean_mhz") for r in rs]),
+                     "cores_seen": med([(r.get("freq") or {}).get("cores_seen") for r in rs]),
+                     "daemon_cpu_secs": med([r.get("daemon_cpu_secs") for r in rs])}
+                if rand:
+                    e["p50_us"] = med([(r.get("lat") or {}).get("p50_us") for r in rs])
+                h = [((r.get("handler") or {}).get("read") or r.get("handler_read") or {}).get("mean_us") for r in rs]
+                if k != "randwrite_1" and any(h):
+                    e["handler_read_mean_us"] = med(h)
+                hf = [((r.get("handler") or {}).get("fsync") or {}).get("mean_us") for r in rs]
+                if k == "randwrite_1" and any(hf):
+                    e["handler_fsync_mean_us"] = med(hf)
+                d[k] = e
+            if d:
+                c_ = cfg.get(c) or {}
+                per[c] = dict(d, workers=c_.get("workers"), pinned_cpus=c_.get("pinned_cpus"), boost=c_.get("boost"))
+        if per:
+            kinds[kind] = per
+
+    def val(kind, c, k, field="value"):
+        e = ((kinds.get(kind) or {}).get(c) or {}).get(k) or {}
+        v = e.get(field)
+        return v.get("median") if isinstance(v, dict) else v
+
+    findings = {}
+    pinned = next((c for c in order if "@" in c), None)
+    for kind, per in kinds.items():
+        if "b8" not in per or "p8" not in per:
+            continue
+        f = {"default_config": "b8", "plain_config": "p8", "hint": {}}
+        # 默认线程数（8）下，调度提示开 ÷ 关
+        for k in THREAD_OPS:
+            on, off = val(kind, "b8", k), val(kind, "p8", k)
+            if on and off:
+                f["hint"][k] = {"off": off, "on": on, "ratio": r4(on / off)}
+        f["freq_mhz_single_read"] = {"off": val(kind, "p8", "seqread_1", "freq_mhz"), "on": val(kind, "b8", "seqread_1", "freq_mhz")}
+        if kind == "rewind":
+            f["handler_read_mean_us_single_read"] = {"off": val(kind, "p8", "seqread_1", "handler_read_mean_us"), "on": val(kind, "b8", "seqread_1", "handler_read_mean_us")}
+            f["handler_fsync_mean_us"] = {"off": val(kind, "p8", "randwrite_1", "handler_fsync_mean_us"), "on": val(kind, "b8", "randwrite_1", "handler_fsync_mean_us")}
+        # 提示关的时候，线程数本身的影响（M2.4 及以前的行为）
+        plain = [c for c in per if c.startswith("p") and "@" not in c]
+        if plain:
+            best = max(plain, key=lambda c: val(kind, c, "seqread_1") or 0)
+            f["plain_best_single_stream"] = {"config": best, "workers": per[best]["workers"], "seqread_1": val(kind, best, "seqread_1"),
+                                             "randread_par": val(kind, best, "randread_par"), "freq_mhz_single_read": val(kind, best, "seqread_1", "freq_mhz")}
+        # 提示开的时候，线程数还有没有影响（没有解决的部分）
+        boosted = [c for c in per if c.startswith("b")]
+        if boosted:
+            best = max(boosted, key=lambda c: val(kind, c, "seqread_1") or 0)
+            f["boosted_best_single_stream"] = {"config": best, "workers": per[best]["workers"], "seqread_1": val(kind, best, "seqread_1"),
+                                               "randread_par": val(kind, best, "randread_par"), "freq_mhz_single_read": val(kind, best, "seqread_1", "freq_mhz")}
+        if pinned and pinned in per:
+            f["pinned_control"] = {"config": pinned, "cpus": len(per[pinned].get("pinned_cpus") or []), "seqread_1": val(kind, pinned, "seqread_1"),
+                                   "randread_1": val(kind, pinned, "randread_1"), "randwrite_1": val(kind, pinned, "randwrite_1"),
+                                   "freq_mhz_single_read": val(kind, pinned, "seqread_1", "freq_mhz"),
+                                   "handler_read_mean_us_single_read": val(kind, pinned, "seqread_1", "handler_read_mean_us")}
+        findings[kind] = f
+    errors = [r for r in rows if r.get("test") == "threads-error"]
+    return {
+        "_version": version_of(rows),
+        "_doc": {
+            "what": "FUSE 事件循环线程数 × 调度提示（守护进程对自己的线程设置 uclamp.min）对单路与并发负载的影响；内存组，其余挂载参数与性能评测相同。"
+                    "config：bN = N 个线程、提示开（M2.5 起的默认行为）；pN = N 个线程、提示关（M2.4 及以前的行为）；pN@Kcpu = 提示关，守护进程用 taskset 绑在 K 个核上（对照）。"
+                    "seqread / randread 都是“重新挂载后首次访问”的口径；_1 = 单路，_par = 8 路并发（每路各自的文件）；randwrite_1 = 单路 4 KiB 随机写、每次写都 fdatasync。",
+            "freq_mhz": "测量期间每 5 ms 采样一次：守护进程里处于运行态的线程所在核心的 scaling_cur_freq 的平均值（各次重复取中位数）",
+            "handler_read_mean_us": "RewindFS 守护进程内部 read 处理函数的平均耗时（每个 FUSE READ 请求；同样的工作量，耗时随核心频率变化）",
+            "findings": "hint = 默认的 8 个线程下，提示开（on）与关（off）的对比，ratio = on ÷ off；plain_best_single_stream / boosted_best_single_stream = "
+                        "提示关 / 开时单路冷读最快的线程数；pinned_control = 绑核对照",
+        },
+        "cpufreq": meta.get("cpufreq"), "order": [c for c in order if any(c in per for per in kinds.values())],
+        "passthru": kinds.get("passthru"), "rewind": kinds.get("rewind"), "findings": findings, "errors": len(errors),
+    }
+
+
 # ───────────────────────────── 微基准 ─────────────────────────────
 
 def micro(raw):
@@ -468,6 +568,6 @@ def headline(s):
         put("power_loss_violations", k["power_loss_points"] - k["power_loss_ok"], "", "coretest")
     cr = (s.get("crash") or {}).get("total")
     if cr:
-        put("crash_rounds", cr["rounds"], "rounds", "crash.total.rounds")
+        put("crash_rounds", cr["rounds_checked"], "rounds", "crash.total.rounds_checked", "做了核对的回合数（每种故障模型的第 0 轮只建立基线）")
         put("crash_violations", cr["violations"], "", "crash.total.violations")
     return h

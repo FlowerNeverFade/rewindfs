@@ -4,7 +4,7 @@
 只用标准库。每个指标给出：重复次数 n、中位数、四分位距 [q1, q3]、最小 / 最大值，
 以及测量期间的系统负载（机器是共用的）。schema 见 bench/README.md。
 
-用法：python bench/analysis/summarize.py [--results bench/results] [--perf perf-phase1,perf]
+用法：python bench/analysis/summarize.py [--results bench/results] [--perf perf]
 """
 import argparse
 import csv
@@ -181,7 +181,7 @@ def main():
     extra = {}
     for name, fn in (("correctness", sections.correctness), ("coretest", sections.coretest), ("crash", sections.crash),
                      ("realworld", sections.realworld), ("space", sections.space), ("timetravel", sections.timetravel),
-                     ("guardian", sections.guardian), ("micro", sections.micro)):
+                     ("guardian", sections.guardian), ("threads", sections.threads), ("micro", sections.micro)):
         sec = fn(raw)
         if sec is not None:
             extra[name] = sec
