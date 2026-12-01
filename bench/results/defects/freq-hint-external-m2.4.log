@@ -1,0 +1,36 @@
+# 调度提示（uclamp.min）的可行性验证：M2.4 的二进制（git 9a3ce34），由评测脚本从外部给守护进程的线程设置 uclamp.min = 1024。
+# 命令（服务器上，内存组，cp / sqlite / git 三种真实工具负载各一次，plain 与 boost 交替两轮）：
+#   python3 bench/harness/realworld.py --targets passthru-tmpfs,rewind-tmpfs --only cp,sqlite,git --reps 1 --out rwtest-plain
+#   EVAL_UCLAMP_MIN=1024 python3 bench/harness/realworld.py --targets passthru-tmpfs,rewind-tmpfs --only cp,sqlite,git --reps 1 --out rwtest-boost
+# 每段以 “done -> …/rwtest-plain.jsonl” 或 “…/rwtest-boost.jsonl” 结束；total 是该负载的墙上时间。
+# 正式的对照实验是 bench/harness/threads.py（results/raw/threads.jsonl）。
+
+[02:54:47] cp      rep=0 passthru-tmpfs  total     7.9s {'cp_in_secs': 1.9, 'cp_within_secs': 2.51, 'grep_secs': 0.53, 'rm_rf_secs': 1.06} {'verify_copy_equal': True}
+[02:54:56] cp      rep=0 rewind-tmpfs    total     9.3s {'cp_in_secs': 3.36, 'cp_within_secs': 3.24, 'grep_secs': 0.51, 'rm_rf_secs': 1.01} {'verify_copy_equal': True}
+[02:55:18] sqlite  rep=0 passthru-tmpfs  total    21.1s {'delete_insert_secs': 11.81, 'delete_query_secs': 0.33, 'wal_insert_secs': 7.9, 'wal_query_secs': 0.34} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:55:54] sqlite  rep=0 rewind-tmpfs    total    36.6s {'delete_insert_secs': 21.72, 'delete_query_secs': 0.35, 'wal_insert_secs': 13.62, 'wal_query_secs': 0.29} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:56:17] git     rep=0 passthru-tmpfs  total    23.0s {'cp_in_secs': 1.59, 'init_add_commit_secs': 7.36, 'overlay_secs': 1.38, 'add_commit_v2_secs': 1.3, 'checkout_v1_secs': 0.1, 'checkout_v2_secs': 0.12, 'status_secs': 0.12, 'repack_secs': 7.96, 'rm_rf_secs': 0.61} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[02:56:42] git     rep=0 rewind-tmpfs    total    24.8s {'cp_in_secs': 2.22, 'init_add_commit_secs': 8.62, 'overlay_secs': 2.08, 'add_commit_v2_secs': 1.45, 'checkout_v1_secs': 0.12, 'checkout_v2_secs': 0.15, 'status_secs': 0.07, 'repack_secs': 7.72, 'rm_rf_secs': 0.47} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[02:56:43] done -> /dev/shm/rewindfs-oscourse/eval/results/raw/rwtest-plain.jsonl
+[02:56:48] cp      rep=0 passthru-tmpfs  total     4.8s {'cp_in_secs': 1.22, 'cp_within_secs': 1.62, 'grep_secs': 0.26, 'rm_rf_secs': 0.65} {'verify_copy_equal': True}
+[02:56:54] cp      rep=0 rewind-tmpfs    total     6.4s {'cp_in_secs': 1.96, 'cp_within_secs': 2.36, 'grep_secs': 0.31, 'rm_rf_secs': 0.72} {'verify_copy_equal': True}
+[02:57:07] sqlite  rep=0 passthru-tmpfs  total    13.2s {'delete_insert_secs': 6.95, 'delete_query_secs': 0.33, 'wal_insert_secs': 4.89, 'wal_query_secs': 0.33} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:57:33] sqlite  rep=0 rewind-tmpfs    total    25.4s {'delete_insert_secs': 14.69, 'delete_query_secs': 0.34, 'wal_insert_secs': 9.36, 'wal_query_secs': 0.34} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:57:49] git     rep=0 passthru-tmpfs  total    16.6s {'cp_in_secs': 0.95, 'init_add_commit_secs': 4.19, 'overlay_secs': 0.79, 'add_commit_v2_secs': 0.97, 'checkout_v1_secs': 0.07, 'checkout_v2_secs': 0.09, 'status_secs': 0.06, 'repack_secs': 7.01, 'rm_rf_secs': 0.32} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[02:58:07] git     rep=0 rewind-tmpfs    total    17.4s {'cp_in_secs': 1.45, 'init_add_commit_secs': 5.19, 'overlay_secs': 1.08, 'add_commit_v2_secs': 0.99, 'checkout_v1_secs': 0.09, 'checkout_v2_secs': 0.11, 'status_secs': 0.06, 'repack_secs': 6.43, 'rm_rf_secs': 0.25} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[02:58:08] done -> /dev/shm/rewindfs-oscourse/eval/results/raw/rwtest-boost.jsonl
+[02:58:15] cp      rep=0 passthru-tmpfs  total     7.5s {'cp_in_secs': 1.69, 'cp_within_secs': 2.35, 'grep_secs': 0.42, 'rm_rf_secs': 1.03} {'verify_copy_equal': True}
+[02:58:25] cp      rep=0 rewind-tmpfs    total     9.6s {'cp_in_secs': 3.3, 'cp_within_secs': 3.46, 'grep_secs': 0.37, 'rm_rf_secs': 1.05} {'verify_copy_equal': True}
+[02:58:47] sqlite  rep=0 passthru-tmpfs  total    21.5s {'delete_insert_secs': 12.02, 'delete_query_secs': 0.33, 'wal_insert_secs': 8.08, 'wal_query_secs': 0.34} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:59:23] sqlite  rep=0 rewind-tmpfs    total    36.1s {'delete_insert_secs': 21.56, 'delete_query_secs': 0.34, 'wal_insert_secs': 13.25, 'wal_query_secs': 0.29} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[02:59:43] git     rep=0 passthru-tmpfs  total    20.8s {'cp_in_secs': 1.69, 'init_add_commit_secs': 5.77, 'overlay_secs': 1.36, 'add_commit_v2_secs': 1.3, 'checkout_v1_secs': 0.1, 'checkout_v2_secs': 0.13, 'status_secs': 0.1, 'repack_secs': 7.76, 'rm_rf_secs': 0.52} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[03:00:07] git     rep=0 rewind-tmpfs    total    23.1s {'cp_in_secs': 2.16, 'init_add_commit_secs': 7.64, 'overlay_secs': 1.74, 'add_commit_v2_secs': 1.61, 'checkout_v1_secs': 0.13, 'checkout_v2_secs': 0.14, 'status_secs': 0.07, 'repack_secs': 7.28, 'rm_rf_secs': 0.48} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[03:00:07] done -> /dev/shm/rewindfs-oscourse/eval/results/raw/rwtest-plain.jsonl
+[03:00:12] cp      rep=0 passthru-tmpfs  total     4.7s {'cp_in_secs': 1.24, 'cp_within_secs': 1.51, 'grep_secs': 0.27, 'rm_rf_secs': 0.65} {'verify_copy_equal': True}
+[03:00:18] cp      rep=0 rewind-tmpfs    total     5.8s {'cp_in_secs': 2.03, 'cp_within_secs': 2.05, 'grep_secs': 0.23, 'rm_rf_secs': 0.52} {'verify_copy_equal': True}
+[03:00:34] sqlite  rep=0 passthru-tmpfs  total    15.4s {'delete_insert_secs': 8.4, 'delete_query_secs': 0.33, 'wal_insert_secs': 5.66, 'wal_query_secs': 0.33} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[03:00:58] sqlite  rep=0 rewind-tmpfs    total    24.6s {'delete_insert_secs': 14.44, 'delete_query_secs': 0.33, 'wal_insert_secs': 8.74, 'wal_query_secs': 0.34} {'delete_integrity': 'ok', 'wal_integrity': 'ok'}
+[03:01:14] git     rep=0 passthru-tmpfs  total    15.7s {'cp_in_secs': 1.11, 'init_add_commit_secs': 4.29, 'overlay_secs': 0.74, 'add_commit_v2_secs': 0.97, 'checkout_v1_secs': 0.08, 'checkout_v2_secs': 0.09, 'status_secs': 0.07, 'repack_secs': 6.0, 'rm_rf_secs': 0.23} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[03:01:31] git     rep=0 rewind-tmpfs    total    17.4s {'cp_in_secs': 1.43, 'init_add_commit_secs': 5.23, 'overlay_secs': 1.28, 'add_commit_v2_secs': 1.01, 'checkout_v1_secs': 0.1, 'checkout_v2_secs': 0.12, 'status_secs': 0.06, 'repack_secs': 6.43, 'rm_rf_secs': 0.28} {'fsck_ok': True, 'verify_equal_to_reference': True}
+[03:01:32] done -> /dev/shm/rewindfs-oscourse/eval/results/raw/rwtest-boost.jsonl
+RWTEST-DONE

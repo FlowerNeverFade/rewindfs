@@ -165,6 +165,7 @@ ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && bash bench/build.sh 
 ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && python3 bench/harness/selfcheck.py'
 ssh $REWIND_HOST 'cd /dev/shm/rewindfs-oscourse/eval/src && (nohup setsid bash bench/run-all.sh all > /dev/null 2>&1 < /dev/null &)'
 #    进度：$EVAL/logs/run-all.log；每一步的输出：$EVAL/logs/run-all-<步骤>.log；结果：$EVAL/results/raw/<suite>.jsonl
+#    （本报告这一轮的时间线存档在 results/run-all.log：哪一步何时开始、何时结束，包括中途停下来修评测工具的那一次）
 
 # 1') run-all.sh 里的每一步都可以单独运行（每类一条命令）
 #   python3 bench/harness/perf.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 5 --fresh               性能，内存组

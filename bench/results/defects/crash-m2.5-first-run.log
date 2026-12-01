@@ -1,0 +1,83 @@
+[03:31:17] crash kill      round   0: mount      7 ms  verify_ok=None classes=None head=None | load ops=346 acked=309 gc=False
+[03:31:18] crash kill      round   1: mount     30 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 98, 'newer': 12} head=675 | load ops=941 acked=860 gc=True
+[03:31:21] crash kill      round   2: mount     18 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 101, 'newer': 12} head=2381 | load ops=1549 acked=1372 gc=False
+[03:32:23] crash kill      round   3: mount    114 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 110, 'newer': 6} head=5211 | load ops=None acked=None gc=False
+[03:32:27] crash kill      round   4: mount     53 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 104, 'newer': 10} head=5926 | load ops=1156 acked=1046 gc=False
+[03:33:30] crash kill      round   5: mount    119 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 106, 'newer': 10} head=7984 | load ops=None acked=None gc=True
+[03:33:33] crash kill      round   6: mount     19 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 108, 'newer': 7} head=8832 | load ops=1270 acked=1129 gc=True
+[03:33:35] crash kill      round   7: mount     13 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 106, 'newer': 12} head=11068 | load ops=1243 acked=1113 gc=False
+[03:33:40] crash kill      round   8: mount     98 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 105, 'newer': 12} head=13252 | load ops=1903 acked=1744 gc=True
+[03:34:43] crash kill      round   9: mount     24 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 103, 'newer': 11} head=16700 | load ops=None acked=None gc=True
+[03:35:46] crash kill      round  10: mount     19 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 106, 'newer': 12} head=18866 | load ops=None acked=None gc=False
+[03:35:50] crash kill      round  11: mount     35 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 112, 'newer': 6} head=22016 | load ops=903 acked=809 gc=True
+[03:35:51] crash kill      round  12: mount     30 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 107, 'newer': 9} head=23625 | load ops=247 acked=210 gc=True
+[03:35:53] crash kill      round  13: mount     13 ms  verify_ok=True classes={'absent_ok': 10, 'durable': 94, 'newer': 16} head=24056 | load ops=140 acked=123 gc=True
+[03:36:55] crash kill      round  14: mount     25 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 103, 'newer': 11} head=24315 | load ops=None acked=None gc=False
+[03:36:58] crash kill      round  15: mount     57 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 102, 'newer': 12} head=25412 | load ops=719 acked=644 gc=False
+[03:38:02] crash kill      round  16: mount    103 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 108, 'newer': 10} head=26672 | load ops=None acked=None gc=True
+[03:38:04] crash kill      round  17: mount     30 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 102, 'newer': 15} head=29160 | load ops=161 acked=144 gc=True
+[03:39:07] crash kill      round  18: mount     23 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 104, 'newer': 10} head=29439 | load ops=None acked=None gc=True
+[03:39:10] crash kill      round  19: mount     24 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 103, 'newer': 14} head=31020 | load ops=978 acked=874 gc=False
+[03:39:13] crash kill      round  20: mount     75 ms  verify_ok=True classes={'absent_ok': 1, 'durable': 105, 'newer': 14} head=32748 | load ops=263 acked=234 gc=True
+[03:40:15] crash kill      round  21: mount     25 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 109, 'newer': 7} head=33217 | load ops=None acked=None gc=False
+[03:40:19] crash kill      round  22: mount     64 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 97, 'newer': 17} head=34121 | load ops=371 acked=337 gc=True
+[03:40:22] crash kill      round  23: mount     30 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 108, 'newer': 7} head=34811 | load ops=861 acked=778 gc=False
+[03:40:27] crash kill      round  24: mount     70 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 104, 'newer': 13} head=36358 | load ops=1640 acked=1491 gc=True
+[03:40:29] crash kill      round  25: mount     30 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 103, 'newer': 12} head=39362 | load ops=368 acked=325 gc=False
+[03:40:34] crash kill      round  26: mount     47 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 106, 'newer': 8} head=40006 | load ops=1745 acked=1561 gc=False
+[03:41:37] crash kill      round  27: mount     52 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 102, 'newer': 16} head=43121 | load ops=None acked=None gc=True
+[03:42:39] crash kill      round  28: mount     13 ms  verify_ok=False classes={'LOST': 2, 'STALE': 118} head=43121 | load ops=None acked=None gc=True
+[03:43:43] crash kill      round  29: mount     24 ms  verify_ok=False classes={'LOST': 4, 'STALE': 68, 'durable': 43, 'newer': 5} head=43468 | load ops=None acked=None gc=True
+[03:43:48] crash kill      round  30: mount     25 ms  verify_ok=False classes={'LOST': 2, 'STALE': 30, 'absent_ok': 3, 'durable': 79, 'newer': 6} head=44193 | load ops=1036 acked=928 gc=False
+[03:43:53] crash kill      round  31: mount     93 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 105, 'newer': 12} head=46093 | load ops=1254 acked=1132 gc=False
+[03:43:58] crash kill      round  32: mount     86 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 97, 'newer': 16} head=48361 | load ops=578 acked=518 gc=True
+[03:44:02] crash kill      round  33: mount     24 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 106, 'newer': 10} head=49396 | load ops=189 acked=166 gc=False
+[03:45:05] crash kill      round  34: mount     42 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 105, 'newer': 10, 'partial': 1} head=49721 | load ops=None acked=None gc=False
+[03:45:10] crash kill      round  35: mount     41 ms  verify_ok=False classes={'LOST': 2, 'STALE': 57, 'absent_ok': 4, 'durable': 56, 'newer': 1} head=49981 | load ops=1307 acked=1182 gc=False
+[03:46:14] crash kill      round  36: mount     36 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 110, 'newer': 5} head=52331 | load ops=None acked=None gc=True
+[03:46:18] crash kill      round  37: mount     13 ms  verify_ok=False classes={'LOST': 5, 'STALE': 115} head=52333 | load ops=639 acked=579 gc=True
+[03:47:21] crash kill      round  38: mount     36 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 107, 'newer': 10, 'partial': 1} head=53464 | load ops=None acked=None gc=False
+[03:48:25] crash kill      round  39: mount     31 ms  verify_ok=False classes={'GARBAGE': 1, 'LOST': 2, 'STALE': 117} head=53464 | load ops=None acked=None gc=True
+[03:48:27] crash kill: 33/40 recoveries verified OK
+[03:48:29] crash powerloss round   0: mount      7 ms  verify_ok=None classes=None head=None | load ops=770 acked=704 gc=False dropped=29B
+[03:48:32] crash powerloss round   1: mount    137 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 107, 'newer': 7} head=1500 | load ops=928 acked=849 gc=True dropped=62B
+[03:48:35] crash powerloss round   2: mount     30 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 111, 'newer': 7} head=3198 | load ops=1103 acked=992 gc=True dropped=43474B
+[03:48:38] crash powerloss round   3: mount     41 ms  verify_ok=True classes={'absent_ok': 1, 'durable': 108, 'newer': 11} head=5160 | load ops=835 acked=749 gc=True dropped=28B
+[03:48:40] crash powerloss round   4: mount     59 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 105, 'newer': 12, 'partial': 1} head=6668 | load ops=633 acked=567 gc=False dropped=62B
+[03:48:42] crash powerloss round   5: mount    165 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 103, 'newer': 10} head=7793 | load ops=340 acked=301 gc=True dropped=78863B
+[03:48:45] crash powerloss round   6: mount     41 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 106, 'newer': 8} head=8360 | load ops=1162 acked=1035 gc=True dropped=212B
+[03:48:46] crash powerloss round   7: mount     41 ms  verify_ok=True classes={'absent_ok': 10, 'durable': 95, 'newer': 15} head=10422 | load ops=383 acked=339 gc=False dropped=54628B
+[03:48:48] crash powerloss round   8: mount     83 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 97, 'newer': 16} head=11092 | load ops=243 acked=220 gc=True dropped=373912B
+[03:48:49] crash powerloss round   9: mount     24 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 108, 'newer': 6} head=11524 | load ops=419 acked=366 gc=True dropped=33B
+[03:48:52] crash powerloss round  10: mount     52 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 102, 'newer': 14} head=12262 | load ops=1151 acked=1043 gc=False dropped=62B
+[03:48:57] crash powerloss round  11: mount    216 ms  verify_ok=True classes={'absent_ok': 2, 'durable': 108, 'newer': 10} head=14355 | load ops=1784 acked=1604 gc=False dropped=34B
+[03:49:02] crash powerloss round  12: mount    226 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 108, 'newer': 5} head=17574 | load ops=1128 acked=1031 gc=True dropped=62B
+[03:49:06] crash powerloss round  13: mount     60 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 107, 'newer': 9, 'partial': 1} head=19587 | load ops=1368 acked=1250 gc=True dropped=341185B
+[03:49:08] crash powerloss round  14: mount     47 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 111, 'newer': 5} head=22013 | load ops=264 acked=239 gc=True dropped=42B
+[03:49:11] crash powerloss round  15: mount     62 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 109, 'newer': 8} head=22484 | load ops=1930 acked=1722 gc=False dropped=2494765B
+[03:49:16] crash powerloss round  16: mount     75 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 101, 'newer': 14} head=25942 | load ops=1222 acked=1109 gc=False dropped=57B
+[03:49:21] crash powerloss round  17: mount    253 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 106, 'newer': 11} head=28118 | load ops=1814 acked=1632 gc=False dropped=130B
+[03:49:28] crash powerloss round  18: mount    239 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 105, 'newer': 9} head=31323 | load ops=822 acked=741 gc=True dropped=49B
+[03:49:29] crash powerloss round  19: mount     30 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 107, 'newer': 10} head=32838 | load ops=678 acked=619 gc=False dropped=129B
+[03:49:32] crash powerloss round  20: mount    114 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 107, 'newer': 10} head=34035 | load ops=1402 acked=1258 gc=False dropped=3303095B
+[03:49:35] crash powerloss round  21: mount     59 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 105, 'newer': 11} head=36549 | load ops=344 acked=315 gc=True dropped=0B
+[03:49:39] crash powerloss round  22: mount     52 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 108, 'newer': 7, 'partial': 1} head=37196 | load ops=1905 acked=1709 gc=False dropped=62B
+[03:49:42] crash powerloss round  23: mount     80 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 100, 'newer': 14} head=40592 | load ops=644 acked=592 gc=False dropped=62B
+[03:49:46] crash powerloss round  24: mount    163 ms  verify_ok=True classes={'absent_ok': 8, 'durable': 97, 'newer': 15} head=41756 | load ops=1370 acked=1246 gc=False dropped=62B
+[03:49:52] crash powerloss round  25: mount    120 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 104, 'newer': 10} head=44260 | load ops=1498 acked=1373 gc=False dropped=1063357B
+[03:49:57] crash powerloss round  26: mount    115 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 101, 'newer': 13} head=46931 | load ops=159 acked=143 gc=True dropped=52B
+[03:49:58] crash powerloss round  27: mount     13 ms  verify_ok=True classes={'absent_ok': 9, 'durable': 102, 'newer': 9} head=47199 | load ops=328 acked=277 gc=True dropped=59B
+[03:50:00] crash powerloss round  28: mount     48 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 103, 'newer': 13, 'partial': 1} head=47779 | load ops=491 acked=446 gc=True dropped=44B
+[03:50:02] crash powerloss round  29: mount     30 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 105, 'newer': 12} head=48677 | load ops=1294 acked=1178 gc=False dropped=55B
+[03:50:04] crash powerloss round  30: mount    196 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 102, 'newer': 13} head=50983 | load ops=173 acked=156 gc=True dropped=62B
+[03:50:07] crash powerloss round  31: mount     34 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 104, 'newer': 13} head=51292 | load ops=1182 acked=1067 gc=True dropped=0B
+[03:50:10] crash powerloss round  32: mount     25 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 99, 'newer': 17, 'partial': 1} head=53395 | load ops=1048 acked=943 gc=True dropped=19025B
+[03:50:14] crash powerloss round  33: mount     47 ms  verify_ok=True classes={'absent_ok': 3, 'durable': 102, 'newer': 14, 'partial': 1} head=55293 | load ops=1812 acked=1628 gc=False dropped=62B
+[03:50:17] crash powerloss round  34: mount     75 ms  verify_ok=True classes={'absent_ok': 5, 'durable': 104, 'newer': 11} head=58560 | load ops=245 acked=220 gc=True dropped=26B
+[03:50:20] crash powerloss round  35: mount     41 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 100, 'newer': 13} head=58999 | load ops=1268 acked=1163 gc=True dropped=1733283B
+[03:50:23] crash powerloss round  36: mount     13 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 104, 'newer': 9, 'partial': 1} head=61323 | load ops=867 acked=794 gc=True dropped=181B
+[03:50:26] crash powerloss round  37: mount     47 ms  verify_ok=True classes={'absent_ok': 7, 'durable': 99, 'newer': 14} head=62871 | load ops=1337 acked=1214 gc=False dropped=108B
+[03:50:28] crash powerloss round  38: mount    257 ms  verify_ok=True classes={'absent_ok': 4, 'durable': 106, 'newer': 10} head=65281 | load ops=172 acked=151 gc=True dropped=62B
+[03:50:31] crash powerloss round  39: mount     36 ms  verify_ok=True classes={'absent_ok': 6, 'durable': 103, 'newer': 11} head=65574 | load ops=945 acked=839 gc=True dropped=28B
+[03:50:32] crash powerloss: 40/40 recoveries verified OK
+[03:50:32] done -> /dev/shm/rewindfs-oscourse/eval/results/raw/crash.jsonl

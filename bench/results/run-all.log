@@ -1,0 +1,35 @@
+[03:21:55] run-all all: M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35
+[03:21:55] start  correctness
+[03:21:55] start  guardian
+[03:21:55] start  coretest
+[03:27:03] done   coretest
+[03:27:03] start  micro
+[03:28:31] done   micro
+[03:30:20] done   guardian
+[03:30:20] start  timetravel
+[03:31:16] done   correctness
+[03:31:16] start  crash
+[03:32:38] done   timetravel
+[03:32:38] start  space-offline
+[03:33:16] done   space-offline
+[03:33:16] start  space
+[03:35:32] done   space
+[03:41:35] done   guardian (second run, harness rolls back every alert)
+[03:42:41] done   guardian multi-alert check
+[03:50:52] run-all stopped by hand before the perf stage: the crash test needs a fixed load generator
+[03:55:04] start  crash (second run, fixed load generator)
+[03:59:12] done   crash
+[03:59:12] QUICK-STAGE-DONE
+[03:59:12] run-all perf: M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35
+[03:59:12] start  perf-tmpfs
+[04:24:50] done   perf-tmpfs
+[04:24:50] start  threads
+[04:45:11] done   threads
+[04:45:11] start  perf-nvme
+[05:13:58] done   perf-nvme
+[05:13:58] start  realworld
+[05:24:44] done   realworld
+[05:24:44] ALL-DONE
+[05:24:52] done   guardian weak-signature check
+[05:24:54] done   demo transcript (193 lines)
+[05:24:54] POST-DONE

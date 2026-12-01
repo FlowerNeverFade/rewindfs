@@ -2,6 +2,7 @@ target/
 **/node_modules/
 *.tmp
 *.log
+!bench/results/**/*.log
 bench/corpus/
 .DS_Store
 Thumbs.db
