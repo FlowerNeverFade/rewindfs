@@ -477,6 +477,11 @@ rewind dashboard                              # 打印仪表盘地址
 
   需要真实磁盘（NVMe）做对比时用 `/data3/user/rewindfs-eval/`（bench 专用，≤ 30 GB）。
 - 各会话构建时必须把 `CARGO_TARGET_DIR` 指到自己的子目录（`env.sh` 默认指向主会话的 `target/`）。
+- 需要一个真实的挂载来取终端输出、联调仪表盘或录屏时，用主会话提供的 `scripts/live-demo.sh`
+  （`up <名字> [端口]` / `sh <名字> '<命令>'` / `down <名字>`）：它只使用 `/dev/shm/rewindfs-oscourse/<名字>/live/`，
+  `down` 时整个删掉。端口各用各的：web 17878、ppt 17879、video 17880、doc 17881。
+- 本机与服务器的时钟相差约 35 秒：同步文件时不要保留时间戳（`scripts/sync.sh` 已改为按内容同步），
+  否则 cargo 可能误判源码没变而沿用旧的构建产物。
 - 机器没有开 `user_allow_other`：挂载不能用 `allow_other` / `allow_root` / `auto_unmount`。
   挂载点必须自己 `fusermount3 -u <挂载点>` 卸载；进程被杀后残留的死挂载同样要卸载。
 - **用完即清**：结束前卸载自己的全部挂载点、杀掉自己起的进程、`rm -rf` 自己的子目录，并在汇报里写明已清理。
