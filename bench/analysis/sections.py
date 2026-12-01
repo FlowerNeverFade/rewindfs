@@ -274,6 +274,7 @@ def space(raw):
             out["live"][c] = {
                 "versions": len(rs),
                 "final": dict({k: last.get(k) for k in keys}, source_bytes=last.get("source_bytes_so_far"), store_bytes=last.get("store_apparent_bytes"),
+                              daemon_rss_mb=r4(((last.get("daemon_mem") or {}).get("rss_kb") or 0) / 1024) or None,
                               store_over_source=r4(last["store_apparent_bytes"] / last["source_bytes_so_far"]) if last.get("source_bytes_so_far") else None,
                               write_secs_total=r4(sum(r["secs"] for r in rs))),
                 "growth": [{"version": r["version"], "logical_history_bytes": r.get("logical_history_bytes"), "unique_bytes": r.get("unique_bytes"),

@@ -129,16 +129,24 @@ def mem_facts(s):
 
 
 def mem_per_version(s):
-    """第 5 节里的一条：按版本数摊算的内存，两组数据的量级。"""
+    """第 5 节里的一条：按版本数摊算的内存。三组互不相同的负载都列出来，不挑着说。"""
     big, a, rw, pt = mem_facts(s)
     h = rw.get("history") or {}
-    if not (a.get("daemon_rss_mb") and a.get("versions") and rw.get("last_mb") and h.get("versions")):
+    lx = ((((s.get("space") or {}).get("live") or {}).get("linux") or {}).get("final")) or {}
+    items = []
+    if lx.get("daemon_rss_mb") and lx.get("versions_total"):
+        items.append((lx["daemon_rss_mb"] * 1024 / lx["versions_total"],
+                      f"把 Linux 源码树的 5 个版本依次写入之后（第 4 节，只写不读）是 {lx['daemon_rss_mb']:,.0f} MiB ÷ {lx['versions_total'] / 1e4:,.0f} 万个版本"))
+    if a.get("daemon_rss_mb") and a.get("versions"):
+        items.append((a["daemon_rss_mb"] * 1024 / a["versions"], f"上表最大的一档是 {a['daemon_rss_mb']:,.0f} MiB ÷ {a['versions'] / 1e4:,.0f} 万个版本"))
+    if rw.get("last_mb") and h.get("versions"):
+        items.append((rw["last_mb"] * 1024 / h["versions"],
+                      f"真实工具负载那一轮（第 3 节）结束时是 {rw['last_mb']:,.0f} MiB ÷ {h['versions'] / 1e4:,.0f} 万个版本（其中含至多 512 MiB 的块缓存）"))
+    if len(items) < 2:
         return ""
-    k1 = a["daemon_rss_mb"] * 1024 / a["versions"]
-    k2 = rw["last_mb"] * 1024 / h["versions"]
-    return (f"- **按版本数摊算**：上表最大的一档是 {a['daemon_rss_mb']:,.0f} MiB ÷ {a['versions'] / 1e4:,.0f} 万个版本，约 {k1:.1f} KiB 一个；"
-            f"真实工具负载那一轮（第 3 节）结束时是 {rw['last_mb']:,.0f} MiB ÷ {h['versions'] / 1e4:,.0f} 万个版本，约 {k2:.1f} KiB 一个（其中含至多 512 MiB 的块缓存）。"
-            "两组负载完全不同，量级一致：每留一个版本，守护进程多占一千字节上下的内存。\n")
+    ks = [k for k, _ in items]
+    return ("- **按版本数摊算**：" + "；".join(f"{t}，约 {k:.1f} KiB 一个" for k, t in items)
+            + f"。每留一个版本，守护进程多占 {min(ks):.1f}–{max(ks):.1f} KiB 的内存，随负载的构成（文件多大、读进块缓存的数据有多少）而不同；各部分各占多少没有再拆开量。\n")
 
 
 def mem_limit_text(s):
@@ -566,7 +574,7 @@ def build(s, results_dir):
             r.p("### 挂载之后的实测", "把同样的语料一个版本接一个版本写进挂载点，每写完一个版本读一次守护进程的统计：",
                 table(["语料", "版本数", "逻辑（GiB）", "去重后", "压缩后", "数据目录合计", "去重", "LZ4", "合计", "去重后 ÷ 离线分析"], rows), fig("space-growth", "逐版本增长"),
                 "最后一列是交叉验证：实际写入路径（写缓冲、增量重分块）得到的去重后字节数，与离线用同一个分块器从头计算的结果之比，应当是 1。"
-                "“数据目录合计”比“压缩后”多出来的部分是事务日志与段索引：每次保存都是一个版本，所以把 8 万个文件整棵覆盖五遍会产生一百多万个版本的元数据。")
+                "“数据目录合计”比“压缩后”多出来的部分是事务日志与段索引：每次保存都是一个版本，所以把 8 万个文件整棵覆盖五遍会产生" + (lambda v: f" {v / 1e4:,.0f} 万个" if v else "一百多万个")(((sp.get("live") or {}).get("linux") or {}).get("final", {}).get("versions_total")) + "版本的元数据。")
 
     # ── 5 时间旅行 ──
     if tt.get("sizes"):

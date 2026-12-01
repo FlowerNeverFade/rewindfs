@@ -2,7 +2,7 @@
  "schema": "rewindfs-bench-summary/1",
  "status": "complete",
  "status_note": null,
- "generated_at": "2026-12-02T07:05:06+0800",
+ "generated_at": "2026-12-02T07:13:58+0800",
  "rewind_version": "M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35\nbinary: stable/bin/rewind (release, thin LTO)   source: stable/src.tar.gz\nchanges since M2.4: the daemon asks the scheduler for a high CPU frequency for its own threads (uclamp.min via sched_setattr;\n  --no-boost turns it off). rewind-core is unchanged apart from two comments. See docs/CHANGELOG.md and docs/SPEC.md 6.1",
  "section_versions": {
   "perf": "M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35",
@@ -11942,6 +11942,7 @@
      "journal_bytes": 164807178,
      "source_bytes": 6768159924,
      "store_bytes": 626780129,
+     "daemon_rss_mb": 548.6,
      "store_over_source": 0.09261,
      "write_secs_total": 111.4
     },
@@ -12008,6 +12009,7 @@
      "journal_bytes": 13161160,
      "source_bytes": 7096002560,
      "store_bytes": 1439950575,
+     "daemon_rss_mb": 125.8,
      "store_over_source": 0.2029,
      "write_secs_total": 18.05
     },
@@ -12074,6 +12076,7 @@
      "journal_bytes": 3427719,
      "source_bytes": 86081829,
      "store_bytes": 15037014,
+     "daemon_rss_mb": 22.84,
      "store_over_source": 0.1747,
      "write_secs_total": 2.244
     },
@@ -12260,6 +12263,7 @@
      "journal_bytes": 771373,
      "source_bytes": 407908452,
      "store_bytes": 43969032,
+     "daemon_rss_mb": 88.52,
      "store_over_source": 0.1078,
      "write_secs_total": 0.8814
     },
@@ -12334,6 +12338,7 @@
      "journal_bytes": 767551,
      "source_bytes": 407908452,
      "store_bytes": 75756941,
+     "daemon_rss_mb": 106.8,
      "store_over_source": 0.1857,
      "write_secs_total": 0.7579
     },
