@@ -347,7 +347,7 @@ pub struct ActorStat {
 }
 
 /// 需要通知内核失效的缓存项（恢复 / 撤销绕过了内核，必须显式告诉它）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Inval {
     Inode(Ino),
     Entry(Ino, Vec<u8>),

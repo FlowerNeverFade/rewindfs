@@ -70,6 +70,21 @@ AFTER=$(cd proj && find . -type f | sort | xargs sha256sum | sha256sum)
 check "restore brings back every byte"  "[ \"\$BEFORE\" = \"\$AFTER\" ]"
 check "hard link survives the restore"  "[ \$(stat -c %h proj/README.md) -eq 2 ]"
 
+echo "== restore is visible the moment it returns (no stale kernel cache)"
+mkdir -p many/d1 many/d2
+for i in $(seq 1 300); do echo "v1 $i" > many/d1/f$i; done
+"$REWIND" tag many-v1 >/dev/null
+for i in $(seq 1 300); do echo "v2 $i" > many/d1/f$i; done
+cat many/d1/f* > /dev/null                                   # 让内核把 v2 的内容缓存起来
+mv many/d1 many/d2/moved
+"$REWIND" restore many --at many-v1 > /dev/null
+STALE=$(cat many/d1/f* 2>&1 | grep -vc '^v1 ')               # 命令一返回就立刻读
+check "no stale read right after restore"  "[ \"$STALE\" -eq 0 ]"
+check "moved directory is back, no ESTALE" "[ -d many/d1 ] && [ ! -e many/d2/moved ] && [ \$(ls many/d1 | wc -l) -eq 300 ]"
+check "history keeps original permissions" "[ \$(stat -c %a .rewind/at/many-v1/many/d1/f1) = \$(stat -c %a many/d1/f1) ]"
+check "…and still refuses writes (EROFS)"   "! ( echo x >> .rewind/at/many-v1/many/d1/f1 ) 2>/dev/null"
+rm -rf many
+
 echo "== scenario 2: undo one process tree, keep the other's work"
 echo "human note 1" > notes.txt
 "$REWIND" run --name agent -- bash -c 'echo "// rewritten" > proj/src/main.rs; echo junk > proj/JUNK.txt; rm -rf proj/docs; mv proj/README.md proj/README.old; sleep 0.2'
@@ -96,7 +111,8 @@ VAULT=$(cd vault && sha256sum * | sha256sum)
 check "the job was stopped part-way"    "grep -q 'write refused' $W/bulk.out"
 check "…after at most 6 files"          "[ \$(sed -n 's/^overwrote \([0-9]*\) of 12.*/\1/p' $W/bulk.out) -le 6 ]"
 "$REWIND" guard status
-ALERT=$("$REWIND" guard status --no-color | sed -n 's/.*alert #\([0-9]*\).*/\1/p' | head -1)
+# 取处于 ACTIVE 状态的那条告警（前面 rm -rf 一大批文件时留下的“批量删除”提示不算）。
+ALERT=$("$REWIND" guard status --no-color | sed -n 's/.*alert #\([0-9]*\) .*\[ACTIVE\].*/\1/p' | head -1)
 check "an alert was raised"             "[ -n \"\$ALERT\" ]"
 check "files are damaged before rollback" "[ \"\$VAULT\" != \"\$(cd vault && sha256sum * | sha256sum)\" ]"
 echo "still writable for everyone else" > vault/other.txt

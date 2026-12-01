@@ -139,7 +139,7 @@ fn file_type(k: Kind) -> FileType {
     }
 }
 
-fn make_attr(fuse_ino: u64, st: &Stat, readonly: bool) -> FileAttr {
+fn make_attr(fuse_ino: u64, st: &Stat) -> FileAttr {
     FileAttr {
         ino: INodeNo(fuse_ino),
         size: st.size,
@@ -149,8 +149,11 @@ fn make_attr(fuse_ino: u64, st: &Stat, readonly: bool) -> FileAttr {
         ctime: systime(st.attr.ctime),
         crtime: systime(st.attr.ctime),
         kind: file_type(st.kind),
-        perm: (if readonly { st.attr.mode & !0o222 } else { st.attr.mode }) as u16,
-        nlink: st.nlink.max(1),
+        // 历史视图也如实报告当时的权限位（像 ZFS 的 .zfs/snapshot 一样）：`cp -a` 出来的副本权限正确；
+        // 往历史里写会在各个操作的入口处得到 EROFS。
+        perm: st.attr.mode as u16,
+        // 已删除但仍被打开的文件如实报告 0（有的程序靠 st_nlink == 0 判断“我的文件被删了”）。
+        nlink: st.nlink,
         uid: st.attr.uid,
         gid: st.attr.gid,
         rdev: st.attr.rdev,
@@ -203,7 +206,7 @@ impl RewindFs {
     /// 当前树中一个 inode 的属性（叠加上尚未提交的写入）。
     fn live_attr(&self, ino: Ino) -> Result<FileAttr> {
         let overlay = self.sh.overlay(ino);
-        let mut attr = make_attr(ino, &self.sh.fs_read().stat(ino, None)?, false);
+        let mut attr = make_attr(ino, &self.sh.fs_read().stat(ino, None)?);
         if let Some((size, mtime)) = overlay {
             attr.size = size;
             attr.blocks = size.div_ceil(512);
@@ -255,7 +258,7 @@ impl RewindFs {
     fn attr_of(&self, fuse_ino: u64) -> Result<(FileAttr, Duration)> {
         match self.node(fuse_ino)? {
             Node::Live(i) => Ok((self.live_attr(i)?, TTL)),
-            Node::View { seq, ino, .. } => Ok((make_attr(fuse_ino, &self.sh.fs_read().stat(ino, Some(seq))?, true), TTL_HISTORY)),
+            Node::View { seq, ino, .. } => Ok((make_attr(fuse_ino, &self.sh.fs_read().stat(ino, Some(seq))?), TTL_HISTORY)),
             Node::Virt(v) => Ok((self.virt_attr(v), TTL_VIRT)),
         }
     }
@@ -266,7 +269,7 @@ impl RewindFs {
         let fs = self.sh.fs_read();
         let seq = fs.resolve_when(when, sys::now_ns()).map_err(|_| FsError::new(Errno::ENOENT))?;
         let slot = self.sh.views.lock().unwrap().slot_for(seq).ok_or(FsError::new(Errno::ENOSPC))?;
-        Ok(make_attr(view_ino(slot, ROOT_INO), &fs.stat(ROOT_INO, Some(seq))?, true))
+        Ok(make_attr(view_ino(slot, ROOT_INO), &fs.stat(ROOT_INO, Some(seq))?))
     }
 
     /// 返回 (属性, 属性缓存时间, 目录项缓存时间)。
@@ -282,7 +285,7 @@ impl RewindFs {
             Node::View { slot, seq, ino: p } => {
                 let fs = self.sh.fs_read();
                 let ino = fs.lookup(p, name, Some(seq))?;
-                Ok((make_attr(view_ino(slot, ino), &fs.stat(ino, Some(seq))?, true), TTL_HISTORY, TTL_HISTORY))
+                Ok((make_attr(view_ino(slot, ino), &fs.stat(ino, Some(seq))?), TTL_HISTORY, TTL_HISTORY))
             }
             Node::Virt(V_DIR) => {
                 let v = match name {
@@ -919,7 +922,7 @@ impl Filesystem for RewindFs {
                 let (slot, core) = split_view_ino(target);
                 let Some(seq) = self.sh.views.lock().unwrap().seq_of(slot) else { continue };
                 match fs.stat(core, Some(seq)) {
-                    Ok(st) => (make_attr(target, &st, true), TTL_HISTORY),
+                    Ok(st) => (make_attr(target, &st), TTL_HISTORY),
                     Err(_) => continue,
                 }
             } else if target & VIRT_BIT != 0 {
@@ -933,7 +936,7 @@ impl Filesystem for RewindFs {
             } else {
                 match fs.stat(target, None) {
                     Ok(st) => {
-                        let mut a = make_attr(target, &st, false);
+                        let mut a = make_attr(target, &st);
                         if let Some((size, mtime)) = dirty.get(&target) {
                             a.size = *size;
                             a.blocks = size.div_ceil(512);
@@ -1036,8 +1039,16 @@ impl RewindFs {
 }
 
 /// 通知线程：把“缓存失效”逐条告诉内核。
-pub fn notifier_loop(notifier: fuser::Notifier, rx: std::sync::mpsc::Receiver<Inval>) {
-    for inval in rx {
+pub fn notifier_loop(notifier: fuser::Notifier, rx: std::sync::mpsc::Receiver<Notice>) {
+    for notice in rx {
+        let inval = match notice {
+            Notice::Inval(i) => i,
+            Notice::Barrier(ack) => {
+                // 排在这个回执点之前的通知都已经写进 /dev/fuse 并被内核处理完了。
+                let _ = ack.send(());
+                continue;
+            }
+        };
         let res = match &inval {
             Inval::Inode(ino) => notifier.inval_inode(INodeNo(*ino), 0, 0),
             Inval::Entry(parent, name) => notifier.inval_entry(INodeNo(*parent), OsStr::from_bytes(name)),

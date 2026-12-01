@@ -69,6 +69,14 @@ pub struct DirHandle {
     pub entries: Option<Arc<Vec<DirEntry>>>,
 }
 
+/// 发给通知线程的消息。
+pub enum Notice {
+    /// 让内核丢弃一项缓存。
+    Inval(Inval),
+    /// 回执点：通知线程处理到这里时回一声，表示排在它前面的失效通知都已被内核处理完。
+    Barrier(Sender<()>),
+}
+
 pub struct Config {
     pub store: PathBuf,
     pub mountpoint: PathBuf,
@@ -102,7 +110,7 @@ pub struct Shared {
     pub actors: Actors,
     pub views: Mutex<Views>,
     pub perf: Perf,
-    pub inval_tx: Mutex<Sender<Inval>>,
+    pub inval_tx: Mutex<Sender<Notice>>,
     pub cfg: Config,
     pub started: Instant,
     /// API / 命令行触发的事务记在这个操作者名下。
@@ -157,8 +165,33 @@ impl Shared {
         }
         let tx = self.inval_tx.lock().unwrap();
         for i in list {
-            let _ = tx.send(i);
+            let _ = tx.send(Notice::Inval(i));
         }
+    }
+
+    /// 发送失效通知，并且**等内核把它们全部处理完**再返回。
+    ///
+    /// 恢复 / 撤销 / 回滚是绕过内核修改文件的：如果 API 在通知送达之前就返回，调用者紧接着的读取
+    /// 仍可能命中内核里的旧缓存（页缓存、目录项、属性），看到“还没恢复”的内容。所以这些操作的
+    /// 语义定为：**返回即可见**。
+    ///
+    /// 只能在不持有任何锁、也不是在处理 FUSE 请求的线程里调用（HTTP / 命令行路径）：
+    /// 内核处理通知时要拿目录的 i_rwsem，而它可能正替某个等待我们应答的请求拿着这把锁 ——
+    /// 在请求处理线程里等待就会死锁，那里只能异步发送（[`Shared::send_invals`]）。
+    pub fn send_invals_and_wait(&self, list: Vec<Inval>) {
+        if list.is_empty() {
+            return;
+        }
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        {
+            let tx = self.inval_tx.lock().unwrap();
+            for i in list {
+                let _ = tx.send(Notice::Inval(i));
+            }
+            let _ = tx.send(Notice::Barrier(ack_tx));
+        }
+        // 正常情况下是毫秒级；设一个上限，免得内核那边卡住时 API 永远不返回。
+        let _ = ack_rx.recv_timeout(Duration::from_secs(15));
     }
 
     /// 把一个文件的写缓冲提交成新版本。

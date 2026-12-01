@@ -57,8 +57,9 @@ pub fn api_call(sh: &Shared, method: &str, params: &Value) -> Result<Value> {
             let res = api::call_write(&mut fs, &mut env, method, params);
             (res, fs.take_invalidations())
         };
-        // 这些操作绕过了内核：把受影响的目录项与 inode 告诉内核，让它丢弃缓存。
-        sh.send_invals(invals);
+        // 这些操作绕过了内核：把受影响的目录项与 inode 告诉内核，让它丢弃缓存 ——
+        // 并且等它全部处理完再应答，保证“返回即可见”。此时已经不持有任何锁。
+        sh.send_invals_and_wait(invals);
         res
     } else {
         match method {

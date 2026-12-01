@@ -18,7 +18,7 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// 挂载成功后交给主流程的东西：FUSE 会话、共享状态、失效通知的接收端、HTTP 监听套接字、数据目录的锁。
-type Mounted = (Session<RewindFs>, Arc<Shared>, mpsc::Receiver<rewind_core::state::Inval>, TcpListener, std::fs::File);
+type Mounted = (Session<RewindFs>, Arc<Shared>, mpsc::Receiver<Notice>, TcpListener, std::fs::File);
 
 pub struct MountArgs {
     pub store: PathBuf,

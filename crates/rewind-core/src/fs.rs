@@ -365,7 +365,9 @@ impl Fs {
 
         self.st.finish_txn(&head, &sum);
         if matches!(kind, OpKind::Restore | OpKind::Undo) {
-            self.inval.extend(inval);
+            // 同一个目录下恢复一千个文件，会产生一千条“这个目录的属性变了”：去重后再交给宿主。
+            let mut seen = std::collections::HashSet::new();
+            self.inval.extend(inval.into_iter().filter(|i| seen.insert(i.clone())));
         }
         let mut res = self.journal.append(&JRec::Txn(Txn { head, prims, sum }));
         if let (Ok(()), Some(a)) = (&res, new_alert) {
