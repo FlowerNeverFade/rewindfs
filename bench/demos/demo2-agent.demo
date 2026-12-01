@@ -1,0 +1,11 @@
+# 场景二：自动化脚本改坏了项目 —— 只撤销它做的，人的修改保留。
+@say 一个自动化脚本来“整理”项目；人同时也在改自己的文件
+$ rewind run --name agent -- cleanup-agent.sh
+$ echo "- [ ] check what the agent did" >> notes/todo.md
+$ ls project
+@say 每个操作都记在发起它的进程名下
+$ rewind log -n 7
+@say 只撤销那个脚本做的事
+$ rewind undo --actor agent
+$ ls project
+$ tail -1 notes/todo.md

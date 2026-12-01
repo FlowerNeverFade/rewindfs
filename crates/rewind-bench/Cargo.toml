@@ -6,4 +6,30 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# 单一多功能二进制：rwbench <子命令>
+#   passthru   纯 FUSE 透传对照组（把请求原样转发到后备目录）
+#   io / meta  I/O 与元数据负载生成器
+#   tree       目录树状态摘要
+#   difftest   差分测试器（挂载点 vs 参考目录）
+#   undotest   两个进程交错操作后“只撤销其中一个”的性质测试
+#   overwrite  Guardian 评测用的合成覆写负载
+#   crashload / crashcheck   崩溃一致性负载与校验
+#   micro / space            基于内核库的微基准与空间分析（需要 feature "core"）
+[[bin]]
+name = "rwbench"
+path = "src/main.rs"
+
+[features]
+default = []
+# 基于内核库（rewind-core）的微基准与分块对比。内核 API 稳定（M1）之后再打开，
+# 这样内核还在开发时本 crate 的其余部分照样能独立编译。
+core = ["dep:rewind-core", "dep:lz4_flex"]
+
 [dependencies]
+fuser = "0.19"
+libc = "0.2"
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rewind-core = { workspace = true, optional = true }
+lz4_flex = { workspace = true, optional = true }

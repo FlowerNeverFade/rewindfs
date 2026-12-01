@@ -3,6 +3,8 @@
 # docs/demo-transcript.txt 就是这个脚本的输出（README 里的示例取自其中）。
 #
 # 用法：scripts/demo.sh <rewind 可执行文件> <工作目录>      （工作目录会被清空重建，结束后自动卸载并删除）
+#       scripts/demo.sh <rewind 可执行文件> <工作目录> --setup   只布置现场（挂载、示例工程、标签 demo-start）然后退出，
+#                                                              挂载点留着，供终端演示的录制器（bench/demos/make.sh）使用
 #
 # 说明：这里的“Agent”和“批量改写程序”都是几行 shell 写的演示脚本，只动挂载点里的示例工程。
 set -u
@@ -12,7 +14,7 @@ fusermount3 -u "$M" 2>/dev/null; rm -rf "$W"; mkdir -p "$S" "$M" "$B"
 ln -s "$REWIND" "$B/rewind"
 export PATH="$B:$PATH"
 rewind mount "$S" "$M" >/dev/null || { cat "$S/daemon.log"; exit 1; }
-trap 'cd /; rewind umount "$M" >/dev/null 2>&1; rm -rf "$W"' EXIT
+[ "${3:-}" = "--setup" ] || trap 'cd /; rewind umount "$M" >/dev/null 2>&1; rm -rf "$W"' EXIT
 cd "$M"
 
 # ── 演示用的三个“程序” ──
@@ -58,6 +60,7 @@ printf '# todo\n\n- [x] import orders\n- [ ] monthly report\n' > notes/todo.md
 printf 'mod config;\n\nfn main() {\n    let cfg = config::load();\n    println!("ledger v0.3 listening on {}", cfg.addr);\n}\n' > project/src/main.rs
 printf 'mod config;\n\nfn main() {\n    let cfg = config::load();\n    println!("acme-ledger v0.3.1 listening on {}", cfg.addr);\n}\n' > project/src/main.rs
 rewind tag demo-start >/dev/null
+[ "${3:-}" = "--setup" ] && exit 0
 
 # 打印一条命令，然后执行它。
 t() { printf '$ %s\n' "$1"; eval "$1" 2>&1; }

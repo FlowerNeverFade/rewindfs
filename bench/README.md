@@ -1,0 +1,208 @@
+# RewindFS 测试与评测
+
+> 本目录是整个作品**唯一的数字来源**：文档、PPT、网页、视频里出现的每一个性能 / 空间 / 检测效果数字，
+> 都来自 `results/summary.json`（及同目录的明细）。评测由独立于内核作者的“测试与评测”会话完成，
+> 同时承担内核的独立测试（质量保证）职责。结论与分析见 [`REPORT.md`](REPORT.md)。
+
+```
+bench/
+├── README.md            本文件：方法学、机器、如何复现、summary.json 的 schema
+├── REPORT.md            结论与分析（包括不利的结果）
+├── env.sh  sync.sh  build.sh  corpus.sh  fetch.sh  cleanup.sh     环境 / 同步 / 构建 / 语料 / 取回 / 清理
+├── harness/             编排脚本（Python 标准库；在服务器上运行，一条命令跑完一类评测）
+├── analysis/            汇总与出图（在本机运行：summarize.py、plots.py、theme.py）
+├── demos/               终端演示的剧本与录制器（rec.py）
+├── results/             原始数据 raw/*.jsonl、汇总 summary.json、表格 tables/*.csv、演示录像 demos/*.cast
+└── figures/             图表：<图名>.<light|dark>.<svg|png>，以及每张图的数据表 data/<图名>.csv
+crates/rewind-bench/     评测工具集（Rust，二进制名 rwbench）
+```
+
+## 1. 评测工具 `rwbench`
+
+一个二进制、若干子命令，所有结果都以一行 JSON 输出：
+
+| 子命令 | 作用 |
+|---|---|
+| `passthru` | **纯 FUSE 透传对照组**：基于 fuser 0.19 的最小文件系统，把每个请求原样转发给后备目录 |
+| `io` | I/O 负载生成器：顺序 / 随机读写，输出吞吐、IOPS、延迟分位数 |
+| `meta` | 元数据负载：大量小文件的 创建 / stat / readdir / 读 / 改名 / 删除 |
+| `evict` | 无特权条件下驱逐页缓存（fsync + `posix_fadvise(DONTNEED)`），并用 `mincore` 验证驻留比例 |
+| `tree` / `treecmp` | 目录树状态摘要 / 逐项比较 |
+| `difftest` | **差分测试器**：同一随机操作序列同时作用于被测挂载点与 tmpfs 参考目录，逐步比较；并检验历史视图与 restore |
+| `undotest` | “只撤销一个进程”的性质测试（三个真实子进程） |
+| `crashload` / `crashcheck` | 崩溃一致性：带确认日志的写入负载 / 重启后的校验 |
+| `overwrite` | Guardian 评测用的合成负载：把测试目录里的文件逐个覆写成随机字节（只此一项功能） |
+| `micro` / `chunks` | 基于内核库的微基准 / 分块与去重的离线分析（`--features core`） |
+| `mkversions` | 合成语料：一个大文件的若干“编辑后版本” |
+| `api` | 调用 RewindFS 守护进程的 JSON API |
+
+工具刻意少依赖（`fuser`、`libc`、`blake3`、`serde`，没有 clap / rand）：伪随机数发生器写在自己手里，
+同一个种子在任何机器上生成同一串操作，发现的问题才能被原样复现。
+
+## 2. 被测对象与“三方对比”
+
+RewindFS 比原生文件系统慢，慢在哪里？一部分是 **FUSE 机制本身**的代价（每个请求进出一次用户态、
+数据多拷贝一遍、唤醒守护进程的线程），另一部分才是 **RewindFS 自己做的事**（分块、哈希、压缩、日志、版本链）。
+为了把两者分开，每项测试都在三类对象上做，并且分成存储介质相同的两组：
+
+| | 内存组（隔离出纯软件开销） | 磁盘组（带真实的 fsync 代价） |
+|---|---|---|
+| 原生 | `tmpfs`（/dev/shm） | `ext4-nvme`（/data3，Samsung PM9A3 7.68 TB，ext4） |
+| 纯 FUSE 透传 | `passthru-tmpfs` | `passthru-nvme` |
+| RewindFS | `rewind-tmpfs`（store 在 tmpfs） | `rewind-nvme`（store 在 NVMe） |
+
+**对照组的公平性**：透传对照组与 RewindFS 使用同一个 fuser 版本、同样的线程数与同样的内核侧选项
+（`default_permissions`、writeback cache、readdirplus、parallel dirops、属性 / 目录项 TTL），
+两者只差“用户态做了什么”。透传层的实现方式与 libfuse 的 `passthrough_ll` 相同（每个 inode 一个 `O_PATH`
+描述符，`open` 时经 `/proc/self/fd` 重新打开）。
+
+## 3. 方法学
+
+- **重复与统计**：每个配置先做 1 次不计入结果的预热，再重复 n 次（默认 5）；报告**中位数**与**四分位距**
+  `[q1, q3]`。n 记录在每个指标里。
+- **交错执行**：同一个配置依次在每个被测对象上各跑一遍，再跑下一轮。机器是多人共用的（测量期间
+  1 分钟平均负载约 13–15，128 个逻辑核），负载的波动因此均摊到每个对象头上；每条原始记录都带着
+  当时的 `loadavg`。
+- **写吞吐把 fsync 和 close 算进去**。带页缓存的文件系统上，不 fsync 的 `write()` 只是一次内存拷贝；
+  而 RewindFS 在 close / fsync 时才真正提交。结果里把 写循环 / fsync / close 三段时间分别给出。
+- **数据不重复、可压缩性可控**：负载生成器写入的内容来自伪随机流，任意两块互不相同（不让去重帮忙）；
+  `random` 不可压缩（LZ4 白忙一场，是 RewindFS 的最坏情况），`text` 约可压到一半。两种都测。
+- **数据在计时之前准备好**，并且由**负责写它的那个线程自己生成**（见下面“两个被排除的测量假象”）。
+- **缓存状态**（没有 root，不能 `echo 3 > /proc/sys/vm/drop_caches`）：
+
+  | 标签 | 做法 | 含义 |
+  |---|---|---|
+  | `reopen` | 写完后重新 `open` 再读 | 原生：页缓存是热的。FUSE：若文件系统不设置 `FOPEN_KEEP_CACHE`，内核在 open 时丢弃该文件的页缓存，读会回到守护进程 —— 用户实际遇到的就是这个 |
+  | `remount` | 卸载再挂载后第一次读 | FUSE 层页缓存与守护进程自身的缓存（RewindFS 的块缓存、索引）全部丢弃 |
+  | `cold` | remount + 对后备文件逐个 `fsync` + `posix_fadvise(POSIX_FADV_DONTNEED)` | 只对磁盘组有意义。驱逐是否生效用 `mmap` + `mincore` 实测，驻留比例记录在结果里（`page_cache_resident_after_evict`） |
+  | `miss` | 随机读：重新 open 后只读很少的次数（≤ 文件页数的 1/16） | 几乎每次读都未命中页缓存，量到的是“每次都要问文件系统”的代价 |
+  | `hit` | 随机读：先顺序读一遍让页缓存就位 | 请求到不了文件系统，量到的是内核页缓存本身；三个对象应当相同（用作健全性检查） |
+  | `warm-backing` | 并发伸缩测试的读口径 | 后备数据在页缓存里（不测存储介质）；FUSE 对象重新 open 后每次读都回到守护进程 |
+
+  tmpfs 上的数据无法“变冷”（页缓存就是它的存储本身），所以内存组没有 `cold`。
+- **并发度**不超过 32 个线程（机器是共用的）。
+
+### 两个被排除的测量假象
+
+阶段一的第一轮对照组数据里，“写文本数据”在**原生 tmpfs** 上比“写随机数据”慢 32%（1508 vs 2227 MiB/s）
+——可 tmpfs 根本不看内容。追查的结果是负载生成器自己的问题，与被测文件系统无关：
+
+1. **内核的自动 NUMA 平衡（AutoNUMA）**。一个进程活过约 1 秒后，内核开始周期性地把它的页表项改成
+   不可访问，靠随后的缺页来统计访问位置。生成 1 GiB 文本要 3 秒多（随机数只要 0.7 秒），于是文本那一组
+   在计时循环里每碰一页就多一次缺页。修正：负载进程给自己设一个显式的内存策略
+   （`set_mempolicy(MPOL_LOCAL)`，无需特权），内核就不再扫描它。修正前后对比（tmpfs，1 GiB，1M 块）：
+   文本 1974–1978 → 2580–2741 MiB/s，随机数 2559–2826 → 2481–2766 MiB/s，两者不再有差别。
+2. **跨 NUMA 节点拷贝**。待写数据原先由另一个线程生成，内存页落在它所在的节点上。修正：数据由写它的
+   线程自己生成（first-touch），并把该线程限制在当前节点的 CPU 上。
+
+两项修正都只作用于**负载生成器**。文件系统守护进程（透传与 RewindFS）不做任何特殊设置，
+与真实使用时处在同样的默认环境里。阶段一的数据已用修正后的工具全部重测。
+
+## 4. 机器
+
+| | |
+|---|---|
+| CPU | 2 × Intel Xeon Platinum 8352Y（2.2 GHz，每路 32 核 / 64 线程，共 128 逻辑核，2 个 NUMA 节点） |
+| 内存 | 1 TB |
+| 内核 / 系统 | Linux 6.8.0（Ubuntu 22.04），FUSE 内核协议 7.39 |
+| NVMe | Samsung MZQL27T6HBLA（PM9A3 7.68 TB），ext4，已用 95% |
+| 工具链 | rustc 1.100.1，fuser 0.19.0（纯 Rust 挂载路径，经 setuid 的 `fusermount3`） |
+| 约束 | 普通用户、没有 root；多人共用；`/etc/fuse.conf` 未开 `user_allow_other`（不能用 `allow_other` / `auto_unmount`） |
+
+精确的机器信息、内核版本号（`stable/VERSION`）与测试时间由编排脚本自动采集，写在 `summary.json` 的
+`machine`、`rewind_version`、`generated_at` 里。
+
+## 5. 如何复现
+
+本机（Windows + Git Bash，没有 Rust 工具链）只负责编辑、同步、取回与出图；编译与运行都在服务器上。
+
+```bash
+# 0) 一次性：准备服务器上的目录与语料
+bash bench/sync.sh --stable          # 用已发布的内核快照重建服务器上的源码树，并叠加评测工具
+ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && bash bench/build.sh --core && bash bench/corpus.sh all'
+
+# 1) 在服务器上跑评测（每类一条命令；结果追加到 $EVAL/results/raw/<suite>.jsonl）
+ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh && \
+    python3 bench/harness/selfcheck.py && \
+    python3 bench/harness/perf.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 5 --fresh && \
+    python3 bench/harness/perf.py --targets ext4-nvme,passthru-nvme,rewind-nvme --reps 5'
+
+# 2) 取回、汇总、出图（本机）
+bash bench/fetch.sh
+python bench/analysis/summarize.py
+python bench/analysis/plots.py
+
+# 3) 结束后清理服务器（卸载挂载点、结束进程、删除目录）
+ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
+```
+
+服务器上只使用评测会话自己的两个目录：内存盘 `/dev/shm/rewindfs-oscourse/eval/` 与 NVMe 上的
+`/data3/user/rewindfs-eval/`；`CARGO_HOME` 与 `CARGO_TARGET_DIR` 都指到前者里面，不向共享的
+工具链目录写任何东西。所有测试负载只在这两个目录下自己生成的测试文件上读写。
+
+## 6. `summary.json` 的 schema（`rewindfs-bench-summary/1`）
+
+```jsonc
+{
+  "schema": "rewindfs-bench-summary/1",
+  "status": "phase1-controls-only" | "complete",   // 不是 complete 时请勿引用其中的数字
+  "status_note": "…",
+  "generated_at": "2026-12-01T20:00:00+0800",
+  "rewind_version": "…",                 // 服务器 stable/VERSION 的内容：这些数字对应的内核版本
+  "machine": { "kernel", "os", "cpu_model", "sockets", "cores_per_socket", "threads", "mem_total_gb",
+               "nvme_model", "nvme_fs", "fusermount3", "rustc", "rwbench", "loadavg", "time", … },
+  "method": { … 本文件第 3 节的要点，以及每次运行的命令行参数 … },
+
+  "metrics": [                           // 每个指标一条
+    {
+      "id": "perf.seq.seqwrite.1M.text.rewind-tmpfs",   // 稳定的标识：<group>.<op>[.<config>][.<bs>][.<pattern>][.<cache>][.fsync-<mode>][.t<threads>].<target>
+      "group": "perf.seq" | "perf.rand" | "perf.meta" | "perf.scale" | …,
+      "labels": { "op", "target", "kind": "native"|"passthru"|"rewind", "backend": "tmpfs"|"nvme",
+                  "bs", "pattern", "cache", "fsync", "threads", "config" },
+      "unit": "MiB/s" | "IOPS" | "ops/s" | …,
+      "n": 5, "median": 0.0, "q1": 0.0, "q3": 0.0, "min": 0.0, "max": 0.0,   // 离散程度 = 四分位距 [q1, q3]
+      "latency_us": { "p50", "p99", "p999" },            // 单次操作的延迟（各次重复取中位数）
+      "daemon_cpu_secs": 0.0,                            // 测量期间文件系统守护进程消耗的 CPU 秒（FUSE 对象）
+      "loadavg1": 0.0,                                   // 测量期间机器的 1 分钟平均负载（中位数）
+      "page_cache_resident_after_evict": 0.0             // 仅 cold：驱逐后仍驻留在页缓存里的页的比例
+    }
+  ],
+  "ratios": [                            // 同一配置下三方的中位数及其比值，画“开销分解”用
+    { "group", "labels", "unit", "native", "passthru", "rewind",
+      "passthru_over_native", "rewind_over_native", "rewind_over_passthru" }
+  ]
+  // 以下各节随对应评测完成而出现（阶段二、三），字段见各节内的 "_doc"：
+  // "micro", "space", "correctness", "crash", "timetravel", "guardian", "resources", "headline"
+}
+```
+
+同一份指标另存为 `results/tables/perf.csv`（给不方便读 JSON 的工具用）。
+
+## 7. 图表
+
+`figures/<图名>.<light|dark>.<svg|png>`；文件名稳定，可直接引用。PNG 为 200 dpi；SVG 里的文字已转成路径，
+任何地方打开都一样。每张图的数据另存为 `figures/data/<图名>.csv`。
+
+配色取自 `docs/BRAND.md`：**橙 = RewindFS**，**紫 = 纯 FUSE 透传**（一个用户态进程），**灰 = 原生文件系统（基线）**，
+**青 = 过去 / 历史**，绿 / 红 / 黄 = 完好 / 违规 / 警告。深色主题下 BRAND 的强调色偏亮（OKLCH 明度 0.68–0.86），
+直接画成柱和线会发光、彼此难分，所以图表里的标记色按 dataviz 方法把明度收进 0.48–0.67 的带内，**色相与色度不变**
+（`analysis/snap_palette.py`）；浅色主题的品牌色原样使用。所有配色都过了 dataviz 的色觉障碍校验
+（相邻系列在红 / 绿色弱模拟下的 OKLab 距离 ≥ 9.9，常规视觉 ≥ 17.2，对底色对比度 ≥ 3:1）；
+绿与红在红绿色弱下难以区分，所以凡是同时出现绿和红的图都配有文字标签。
+
+| 图名 | 内容 |
+|---|---|
+| `perf-seq-tmpfs` / `perf-seq-nvme` | 顺序读写吞吐（三种块大小 × 两种数据） |
+| `perf-rand-tmpfs` / `perf-rand-nvme` | 4 KiB 随机读写 |
+| `perf-meta-tmpfs` / `perf-meta-nvme` | 元数据操作（相对原生的百分比） |
+| `perf-scale-tmpfs` / `perf-scale-nvme` | 并发伸缩（1 → 32 线程） |
+| `perf-overview-tmpfs` / `perf-overview-nvme` | 开销分解：FUSE 机制 vs RewindFS 自己的工作 |
+
+（阶段二、三完成后在此补全：微基准、空间效率、时间旅行、Guardian、资源开销等图。）
+
+## 8. 终端演示录制
+
+`demos/rec.py` 是一个基于伪终端的录制器（只用 Python 标准库）：把剧本（`demos/*.demo`）在一个真实的
+交互式 bash 里逐条执行，录成 asciicast v2。**命令的输出全部是真的**、按真实到达时刻记录；只有“敲键盘”
+的节奏是模拟的，超过 2 秒的空闲被压缩（等同 asciinema 的 `idle_time_limit`）。每段录像同时导出去掉
+控制字符的纯文本（`*.txt`），方便文档引用。

@@ -1,0 +1,14 @@
+# 挂载：把一个普通目录变成“带时间机器的”文件系统。工作目录里只有两个空目录 store/ 和 work/。
+@say 把一个普通目录挂载成带时间机器的文件系统
+$ rewind mount store work
+$ cd work
+$ echo "first draft" > notes.txt
+$ rewind tag first-draft
+$ echo "second thoughts" >> notes.txt
+$ echo "final version" > notes.txt
+@say 每次保存都是一个版本
+$ rewind versions notes.txt
+@say 过去就在 .rewind/at/ 下面，用普通的 cat 就能看
+$ cat .rewind/at/first-draft/notes.txt
+$ rewind status
+@hide cd .. && rewind umount work >/dev/null

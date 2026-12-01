@@ -1,0 +1,9 @@
+# 录制器自检剧本：不依赖 RewindFS，只用来验证录制流水线本身。
+@hide mkdir -p proj/src && cd proj && printf 'fn main() {\n    println!("hello");\n}\n' > src/main.rs && echo "溯时文件系统" > 说明.txt
+@say 录制器自检：真实 bash，真实输出
+$ ls -la
+$ cat src/main.rs
+$ cat 说明.txt
+@sleep 0.5
+$ for i in 1 2 3; do echo "step $i"; sleep 0.4; done
+$ grep -n println src/main.rs

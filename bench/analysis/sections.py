@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""summary.json 里性能之外的各节：正确性、崩溃一致性、真实工具负载、空间、时间旅行、Guardian、资源、要点。
+
+每一节是一个函数：读 results/raw/<suite>.jsonl，返回一个字典（没有数据时返回 None）。字典里的 `_doc`
+说明各字段的含义与口径；`_version` 是这些数字对应的内核版本（原始记录 _meta 里的 VERSION 第一行）。
+"""
+import json
+import os
+import statistics
+from collections import defaultdict
+
+
+def load(raw, name):
+    path = os.path.join(raw, name + ".jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def version_of(rows):
+    for r in rows:
+        if r.get("test") == "_meta":
+            v = (r.get("machine") or {}).get("rewind_version_file") or ""
+            return v.splitlines()[0] if v else None
+    return None
+
+
+def q(xs, p):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    pos = (len(xs) - 1) * p
+    lo = int(pos)
+    hi = min(lo + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
+
+
+def r4(v):
+    return None if v is None else float(f"{v:.4g}")
+
+
+def stat(xs):
+    xs = [x for x in xs if x is not None]
+    if not xs:
+        return None
+    return {"n": len(xs), "median": r4(statistics.median(xs)), "q1": r4(q(xs, 0.25)), "q3": r4(q(xs, 0.75)), "min": r4(min(xs)), "max": r4(max(xs))}
+
+
+def med(xs):
+    xs = [x for x in xs if x is not None]
+    return r4(statistics.median(xs)) if xs else None
+
+
+# ───────────────────────────── 正确性 ─────────────────────────────
+
+def correctness(raw):
+    rows = load(raw, "correctness")
+    dt = [r for r in rows if r.get("test") == "difftest"]
+    ut = [r for r in rows if r.get("test") == "undotest"]
+    if not dt and not ut:
+        return None
+    out = {"_version": version_of(rows), "_doc": {
+        "difftest": "差分测试（经过真实的 FUSE 挂载）：同一随机操作序列同时作用于 RewindFS 挂载点与 tmpfs 参考目录，逐步比较每个系统调用的结果与整棵目录树；"
+                    "history = 抽查 .rewind/at/@<seq>/ 历史视图与当时参考目录的快照是否一致；restore = 恢复到随机的过去时刻后是否与当时一致。",
+        "undotest": "按进程撤销（三个真实进程：准备者、A、B）：撤销 A 之后的目录树与“只执行 B”的参考目录比较。disjoint = A、B 各改各的文件；overlap = 两者交错修改同一批文件。",
+        "undotest.overlap.files_with_leftover_but_unreported": "重叠模式下，A 的修改有残留、却没有被报告为冲突的文件数（M2.3 之前这是缺陷 #2；应为 0）",
+    }}
+    if dt:
+        by = defaultdict(list)
+        for r in dt:
+            by[r["variant"]].append(r)
+        hist = lambda rs, k: sum((r.get("history") or {}).get(k) or 0 for r in rs)  # noqa
+        rest = lambda rs, k: sum((r.get("restore") or {}).get(k) or 0 for r in rs)  # noqa
+        tot = lambda rs: {  # noqa
+            "runs": len(rs), "runs_passed": sum(1 for r in rs if r.get("pass")), "operations": sum(r.get("ops_executed") or 0 for r in rs),
+            "per_step_checks": sum(r.get("light_checks") or 0 for r in rs), "full_tree_comparisons": sum(r.get("full_checks") or 0 for r in rs),
+            "result_mismatches": sum(r.get("result_mismatches") or 0 for r in rs), "tree_differences": sum(len(r.get("tree_failures") or []) for r in rs),
+            "history_views_checked": hist(rs, "checked"), "history_views_failed": hist(rs, "failed"),
+            "history_views_passed_only_ignoring_write_bits": hist(rs, "passed_only_after_ignoring_write_permission_bits"),
+            "restores_checked": rest(rs, "ok") + rest(rs, "failed"), "restores_failed": rest(rs, "failed"),
+            "restores_correct_only_after_waiting": rest(rs, "correct_only_after_waiting_500ms"), "restore_dry_runs_wrong": rest(rs, "dry_run_bad"),
+            "known_deviations": sorted({k for r in rs for k in (r.get("known_deviations") or {})}),
+            "unsupported_operations": sorted({k for r in rs for k in (r.get("unsupported_ops") or {})}),
+        }
+        out["difftest"] = dict(tot(dt), variants={v: tot(rs) for v, rs in sorted(by.items())})
+    if ut:
+        def agg(rs):
+            sh = [r.get("shared") or {} for r in rs]
+            return {
+                "runs": len(rs), "runs_passed": sum(1 for r in rs if r.get("pass")),
+                "after_undo_equals_only_b": sum(1 for r in rs if r.get("after_undo_equals_only_b")),
+                "redo_by_restore_ok": sum(1 for r in rs if (r.get("redo_by_restore") or {}).get("ok")),
+                "undone_ops": sum((r.get("undo") or {}).get("undone_ops") or 0 for r in rs),
+                "conflicts_reported": sum((r.get("undo") or {}).get("conflicts") or 0 for r in rs),
+                "files_touched_by_both": sum(s.get("also_modified_by_b_after_a") or 0 for s in sh),
+                "b_work_lost": sum(s.get("b_work_lost") or 0 for s in sh),
+                "files_with_leftover_but_unreported": sum(s.get("not_reported") or 0 for s in sh),
+                "undo_secs_median": med([(r.get("undo") or {}).get("secs") for r in rs]),
+            }
+        out["undotest"] = {"disjoint": agg([r for r in ut if not r.get("overlap")]), "overlap": agg([r for r in ut if r.get("overlap")])}
+    fs = [r for r in rows if r.get("test") == "fsck-after-correctness"]
+    if fs:
+        out["fsck_after"] = {"online_ok": fs[-1].get("online_rc") == 0, "offline_ok": fs[-1].get("offline_rc") == 0,
+                             "summary": (fs[-1].get("online_out") or "").strip().splitlines()[0] if fs[-1].get("online_out") else None}
+    ex = [r for r in rows if r.get("test") == "_daemon_unexpected_exits"]
+    out["daemon_unexpected_exits"] = ex[-1].get("count") if ex else None
+    return out
+
+
+def coretest(raw):
+    rows = load(raw, "coretest")
+    ct = [r for r in rows if r.get("test") == "coretest"]
+    if not ct:
+        return None
+    g = lambda r, a, b: ((r.get(a) or {}).get(b) or 0)  # noqa
+    sub = lambda r, a, b, c: (((r.get(a) or {}).get(b) or {}).get(c) or 0)  # noqa
+    return {
+        "_version": version_of(rows),
+        "_doc": "内核库层面的独立测试战役（不经过 FUSE；评测工具直接链接 rewind-core，用自己的伪随机操作序列和参考实现）："
+                "差分 + 历史视图 + restore + 重新打开；任意写入点掉电后恢复；按操作者撤销；检查点与回收。",
+        "seeds": len(ct), "seeds_passed": sum(1 for r in ct if r.get("pass")),
+        "diff_operations": sum(g(r, "diff", "ops") for r in ct), "diff_result_mismatches": sum(g(r, "diff", "result_mismatches") for r in ct),
+        "history_checkpoints_verified": sum(sub(r, "diff", "history", "ok") for r in ct), "history_checkpoints_failed": sum(sub(r, "diff", "history", "failed") for r in ct),
+        "restores_ok": sum(sub(r, "diff", "restore", "ok") for r in ct), "restores_failed": sum(sub(r, "diff", "restore", "failed") for r in ct),
+        "reopens_ok": sum(sub(r, "diff", "reopen", "ok") for r in ct), "checkpoints_ok": sum(sub(r, "diff", "checkpoint", "ok") for r in ct),
+        "gc_runs_ok": sum(sub(r, "diff", "gc", "ok") for r in ct), "gc_failed": sum(sub(r, "diff", "gc", "failed") for r in ct),
+        "power_loss_points": sum(g(r, "crash", "crash_points") for r in ct), "power_loss_ok": sum(g(r, "crash", "ok") for r in ct),
+        "power_loss_lost_acknowledged": sum(g(r, "crash", "lost_acknowledged") for r in ct),
+        "power_loss_not_a_prefix": sum(g(r, "crash", "not_a_consistent_prefix") for r in ct),
+        "power_loss_cannot_reopen": sum(g(r, "crash", "cannot_reopen") for r in ct),
+        "undo_rounds": sum(g(r, "undo", "rounds") for r in ct), "undo_rounds_ok": sum(g(r, "undo", "ok") for r in ct),
+    }
+
+
+# ───────────────────────────── 崩溃一致性 ─────────────────────────────
+
+def crash(raw):
+    rows = load(raw, "crash")
+    cr = [r for r in rows if r.get("test") == "crash"]
+    if not cr:
+        return None
+    def agg(rs):
+        ver = [(r.get("verify") or {}) for r in rs]
+        chk = [(v.get("check") or {}) for v in ver]
+        classes = defaultdict(int)
+        for c in chk:
+            for k, n in (c.get("classes") or {}).items():
+                classes[k] += n
+        return {
+            "rounds": len(rs), "rounds_ok": sum(1 for v in ver if v.get("ok")),
+            "acknowledged_files_checked": sum(c.get("acknowledged_files") or 0 for c in chk),
+            "violations": sum(c.get("violations") or 0 for c in chk),
+            "file_states": dict(sorted(classes.items())),
+            "fsck_offline_ok": sum(1 for r in rs if (r.get("fsck_offline") or {}).get("rc") == 0),
+            "history_at_head_equals_live": sum(1 for v in ver if v.get("history_at_head_equals_live")),
+            "past_views_checked": sum(v.get("past_views_checked") or 0 for v in ver), "past_view_read_errors": sum(v.get("past_view_read_errors") or 0 for v in ver),
+            "mount_after_crash_ms": stat([(r.get("mount_secs") or 0) * 1000 for r in rs]),
+        }
+    by = defaultdict(list)
+    for r in cr:
+        by[r.get("mode") + ("+gc" if r.get("with_gc") else "")].append(r)
+    return {
+        "_version": version_of(rows),
+        "_doc": {
+            "what": "挂载之后的崩溃测试：负载进程不断写文件并在每次 fsync 成功后记一笔“已确认”，中途对守护进程 kill -9（或模拟整机掉电：把数据目录回退到最后一次 fsync 时的样子），"
+                    "重新挂载后检查每个已确认的文件。",
+            "file_states": "durable = 内容就是最后一次确认的版本；newer = 比确认的更新（确认之后又写成功了一次）；absent_ok = 文件从未被确认过，不存在是允许的；"
+                           "partial 等其它类别见 crash.jsonl。violations = 违反“已确认的数据不丢、不出现从未写过的内容”的文件数（应为 0）。",
+        },
+        "total": agg(cr), "by_mode": {k: agg(v) for k, v in sorted(by.items())},
+    }
+
+
+# ───────────────────────────── 真实工具负载 ─────────────────────────────
+
+def realworld(raw):
+    rows = load(raw, "realworld")
+    rw = [r for r in rows if r.get("test") == "realworld"]
+    if not rw:
+        return None
+    by = defaultdict(list)
+    for r in rw:
+        by[(r["workload"], r["target"])].append(r)
+    wl = {}
+    for (w, target), rs in sorted(by.items()):
+        steps = sorted({k for r in rs for k in r if k.endswith("_secs") and k not in ("total_secs", "daemon_cpu_secs")})
+        checks = sorted({k for r in rs for k, v in r.items() if isinstance(v, bool) and (k.startswith("verify") or k.endswith("_ok") or k.endswith("_clean") or k.endswith("_integrity"))})
+        wl.setdefault(w, {})[target] = {
+            "kind": rs[0]["kind"], "n": len(rs), "errors": sum(1 for r in rs if r.get("error")),
+            "total_secs": stat([r.get("total_secs") for r in rs]),
+            "steps_secs": {k[:-5]: med([r.get(k) for r in rs]) for k in steps},
+            "checks": {k: all(r.get(k) for r in rs) for k in checks},
+            "daemon_cpu_secs": med([r.get("daemon_cpu_secs") for r in rs]),
+            "daemon_rss_mb": med([((r.get("daemon_mem") or {}).get("rss_kb") or 0) / 1024 or None for r in rs]),
+        }
+    ratios = {}
+    for w, ts in wl.items():
+        nat = next((v for v in ts.values() if v["kind"] == "native"), None)
+        pas = next((v for v in ts.values() if v["kind"] == "passthru"), None)
+        rew = next((v for v in ts.values() if v["kind"] == "rewind"), None)
+        if nat and rew:
+            n, r = nat["total_secs"]["median"], rew["total_secs"]["median"]
+            p = pas and pas["total_secs"]["median"]
+            ratios[w] = {"native_secs": n, "passthru_secs": p, "rewind_secs": r, "rewind_over_native": r4(r / n), "passthru_over_native": p and r4(p / n),
+                         "rewind_over_passthru": p and r4(r / p)}
+    cc = [r for r in rows if r.get("test") == "realworld-crosscheck"]
+    return {
+        "_version": version_of(rows),
+        "_doc": "真实工具在三类对象上各跑 n 次（墙上时间，取中位数），同时是兼容性测试：untar = 解包 Linux 6.6.1 源码树（约 8 万个文件）并与参考解包逐项比较、再打包读遍、find、rm -rf；"
+                "git = 建库、两次提交、来回 checkout、repack、fsck；cargo = 编译一个 48 个模块的 Rust 工程并运行；sqlite = 两种日志模式下的批量插入 / 更新 / 删除与完整性检查；cp = cp -a、grep、rm -rf。"
+                "checks 里的每一项都必须为 true；crosscheck = git 提交哈希、程序输出、sqlite 查询结果在三类对象上是否完全相同。",
+        "workloads": wl, "ratios": ratios,
+        "all_checks_pass": all(all(t["checks"].values()) and t["errors"] == 0 for ts in wl.values() for t in ts.values()),
+        "crosscheck_consistent": cc[-1].get("consistent") if cc else None,
+    }
+
+
+# ───────────────────────────── 空间 ─────────────────────────────
+
+def space(raw):
+    off = [r for r in load(raw, "space-offline") if r.get("test") == "chunks"]
+    live = [r for r in load(raw, "space") if r.get("test") == "live"]
+    if not off and not live:
+        return None
+    out = {"_version": version_of(load(raw, "space")) or version_of(load(raw, "space-offline")), "_doc": {
+        "offline": "离线分析：用内核自己的分块器对同一批语料的若干个版本各算一遍。methods：fastcdc = RewindFS 实际使用的方案（4 MiB 定长区 + 区内 FastCDC 4K/16K/64K）；"
+                   "fastcdc-noregion = 不分区的 FastCDC；fixed4k/16k/64k = 定长分块；wholefile = 只做文件级去重。"
+                   "logical = 所有版本的字节数之和；unique = 去重后；stored = 再经 LZ4 压缩并加上每块 46 字节的记录头。",
+        "live": "挂载之后的实测：把同一批语料的各个版本依次写进挂载点（目录树用 cp -a 整棵覆盖，大文件用 cp 覆盖同一个文件），每写完一个版本读一次守护进程的统计；"
+                "final 是写完最后一个版本时的值，growth 是逐版本的变化。store_bytes = 数据目录实际占用（含日志与索引）。",
+        "ratios": "dedup = logical / unique；compression = unique / stored；overall = logical / stored",
+    }}
+    if off:
+        out["offline"] = {}
+        for r in off:
+            ms = {}
+            for m in r.get("methods") or []:
+                ms[m["method"]] = {k: m.get(k) for k in ("logical_bytes", "unique_bytes", "stored_bytes", "chunks", "unique_chunks", "dedup_ratio", "compression_ratio", "overall_ratio", "avg_unique_chunk_bytes") if k in m}
+            out["offline"][r["corpus"]] = {"description": r.get("description"), "versions": len(r.get("versions") or []), "methods": ms}
+    if live:
+        out["live"] = {}
+        by = defaultdict(list)
+        for r in live:
+            by[r["corpus"]].append(r)
+        for c, rs in by.items():
+            rs.sort(key=lambda r: r["version_index"])
+            last = rs[-1]
+            keys = ("logical_history_bytes", "unique_bytes", "stored_bytes", "dedup_ratio", "compression_ratio", "overall_ratio", "versions_total", "files_live", "chunks", "journal_bytes")
+            out["live"][c] = {
+                "versions": len(rs),
+                "final": dict({k: last.get(k) for k in keys}, source_bytes=last.get("source_bytes_so_far"), store_bytes=last.get("store_apparent_bytes"),
+                              store_over_source=r4(last["store_apparent_bytes"] / last["source_bytes_so_far"]) if last.get("source_bytes_so_far") else None,
+                              write_secs_total=r4(sum(r["secs"] for r in rs))),
+                "growth": [{"version": r["version"], "logical_history_bytes": r.get("logical_history_bytes"), "unique_bytes": r.get("unique_bytes"),
+                            "stored_bytes": r.get("stored_bytes"), "store_bytes": r.get("store_apparent_bytes"), "secs": r4(r["secs"])} for r in rs],
+            }
+            # 与离线分析的 fastcdc 一行对照
+            o = (out.get("offline") or {}).get(c, {}).get("methods", {}).get("fastcdc")
+            if o and last.get("unique_bytes"):
+                out["live"][c]["vs_offline_fastcdc"] = {"offline_unique_bytes": o.get("unique_bytes"), "live_unique_bytes": last["unique_bytes"],
+                                                        "live_over_offline": r4(last["unique_bytes"] / o["unique_bytes"]) if o.get("unique_bytes") else None}
+    return out
+
+
+# ───────────────────────────── 时间旅行与资源 ─────────────────────────────
+
+def timetravel(raw):
+    rows = load(raw, "timetravel")
+    tt = [r for r in rows if r.get("test") not in (None, "_meta", "_daemon_unexpected_exits")]
+    if not tt:
+        return None
+    by = defaultdict(lambda: defaultdict(list))
+    for r in tt:
+        by[r["files"]][r["test"]].append(r)
+    sizes = {}
+    for n, tests in sorted(by.items()):
+        d = {}
+        b = (tests.get("build") or [None])[0]
+        if b:
+            d["build"] = {"secs": r4(b["secs"]), "files_per_sec": r4(b["files_per_sec"]), "daemon_rss_mb": r4((b["daemon_mem"].get("rss_kb") or 0) / 1024),
+                          "store_bytes": b["store"]["apparent"], "journal_bytes": b["stats"].get("journal_bytes"), "versions": b["stats"].get("versions_total")}
+        if tests.get("tag"):
+            d["tag_ms"] = stat([x for r in tests["tag"] for x in r["ms"]])
+        if tests.get("history-walk"):
+            h = tests["history-walk"][0]
+            d["walk"] = {"live_first_secs": r4(h["live_secs"][0]), "live_second_secs": r4(h["live_secs"][1]), "history_first_secs": r4(h["history_secs"][0]),
+                         "history_second_secs": r4(h["history_secs"][1]), "counts_equal": h["live_count"] == h["history_count"], "files": h["live_count"]}
+        if tests.get("restore-all"):
+            rs = tests["restore-all"]
+            d["restore_all"] = {"ms": stat([r["secs"] * 1000 for r in rs]), "files_per_sec": med([r["files_per_sec"] for r in rs]),
+                                "restored_files": rs[0]["restored_files"], "new_data_bytes": max(r["new_unique_bytes"] for r in rs),
+                                "journal_bytes_added": med([r["journal_bytes_added"] for r in rs]), "all_equal_to_base": all(r["equal_to_base"] for r in rs),
+                                "rm_rf_secs": med([r["rm_secs"] for r in rs])}
+        if tests.get("undo"):
+            rs = tests["undo"]
+            d["undo"] = {"ms": stat([r["secs"] * 1000 for r in rs]), "modified_files": rs[0]["modified_files"], "files_per_sec": med([r["files_per_sec"] for r in rs]),
+                         "conflicts": max(r["conflicts"] for r in rs), "all_equal_to_base": all(r["equal_to_base"] for r in rs)}
+        if tests.get("diff"):
+            rs = tests["diff"]
+            d["diff"] = {"ms": stat([r["secs"] * 1000 for r in rs]), "changes": rs[0]["changes"]}
+        if tests.get("restore-one"):
+            d["restore_one_ms"] = stat([r["secs"] * 1000 for r in tests["restore-one"]])
+        if tests.get("after-rounds"):
+            a = tests["after-rounds"][0]
+            d["after_rounds"] = {"daemon_rss_mb": r4((a["daemon_mem"].get("rss_kb") or 0) / 1024), "versions": a["stats"].get("versions_total"),
+                                 "journal_bytes": a["stats"].get("journal_bytes"), "store_bytes": a["store"]["apparent"]}
+        if tests.get("remount"):
+            m = tests["remount"][0]
+            d["remount"] = {"umount_secs": r4(m["umount_secs"]), "mount_after_clean_umount_secs": r4(m["mount_after_clean_umount_secs"]),
+                            "mount_after_kill9_secs": r4(m["mount_after_kill9_secs"]), "journal_bytes_replayed": m["journal_bytes_replayed"],
+                            "intact": bool(m["tree_intact_after_clean"] and m["tree_intact_after_kill9"])}
+        sizes[str(n)] = d
+    return {
+        "_version": version_of(rows),
+        "_doc": {
+            "what": "每个规模 N：全新的 rewind-tmpfs 挂载点上建 N 个 4 KiB 的文本文件（每 1000 个一个目录），然后逐项计时。API 调用的耗时含一次命令行客户端进程的启动（约 3 ms）。",
+            "tag_ms": "打一个标签（“快照”）的耗时：只是给当前 seq 起个名字，应当与 N 无关",
+            "restore_all": "rm -rf 整棵树之后 restore 回标签那一刻；new_data_bytes = 恢复过程新写入的数据块字节数（恢复只引用已有的块，应为 0）",
+            "undo": "一个独立的进程把其中 10% 的文件整体覆写，然后 undo --actor 撤销它",
+            "walk": "遍历（find -type f | wc -l）当前目录树与历史视图各两遍：first 是内核缓存冷的，second 是热的",
+            "remount": "正常卸载会写检查点，下次挂载直接读检查点；kill -9 之后的挂载要先读检查点再重放日志",
+        },
+        "sizes": sizes,
+    }
+
+
+def resources(raw, tt):
+    """守护进程的内存与元数据开销（由时间旅行测试的记录推出），以及 Guardian 在提交路径上的代价。"""
+    if not tt:
+        return None
+    rows = []
+    for n, d in tt["sizes"].items():
+        b, a = d.get("build"), d.get("after_rounds")
+        if not b:
+            continue
+        rows.append({"files": int(n), "daemon_rss_mb_after_build": b["daemon_rss_mb"], "journal_bytes_after_build": b["journal_bytes"],
+                     "journal_bytes_per_file": r4(b["journal_bytes"] / int(n)) if b.get("journal_bytes") else None,
+                     "daemon_rss_mb_after_rounds": a and a["daemon_rss_mb"], "versions_after_rounds": a and a["versions"]})
+    rows.sort(key=lambda r: r["files"])
+    per_file = None
+    if len(rows) >= 2:
+        lo, hi = rows[0], rows[-1]
+        per_file = r4((hi["daemon_rss_mb_after_build"] - lo["daemon_rss_mb_after_build"]) * 1024 * 1024 / (hi["files"] - lo["files"]))
+    return {"_doc": "元数据全部常驻内存：rss_bytes_per_file 是按最小与最大两个规模之差估算的“每多一个文件（含它的版本、目录项、块缓存里的内容）多占多少内存”。"
+                    "块缓存默认上限 256 MiB，所以这是上界而非纯元数据开销。",
+            "by_files": rows, "rss_bytes_per_file": per_file}
+
+
+# ───────────────────────────── Guardian ─────────────────────────────
+
+def guardian(raw):
+    rows = load(raw, "guardian")
+    det = [r for r in rows if r.get("test") == "detect"]
+    ben = [r for r in rows if r.get("test") == "benign"]
+    cost = [r for r in rows if r.get("test") == "cost"]
+    if not det and not ben and not cost:
+        return None
+    out = {"_version": version_of(rows), "_doc": {
+        "detect": "合成的批量覆写负载（把测试目录里的测试文件覆写成随机字节）以若干种形态运行，每次试验用全新的挂载。"
+                  "files_overwritten_before_denial = 第一次写入被拒绝（EROFS）之前已经被覆写的文件数；ms_to_denial = 从第一次覆写到第一次被拒绝的时间；"
+                  "alert_scope = 告警落在哪一层（job = 负载自己的作业，enclosing-job = 启动这些进程的外层作业，login-session = 登录会话）；"
+                  "files_lost_after_recovery = 回滚（告警时）或 restore（未告警时）之后与参考副本仍不一致的文件数，应为 0。",
+        "benign": "良性负载在 Guardian 开启（freeze）的挂载点上运行。false_alarm = 出现了“批量高熵改写”告警；mass_delete_hints = 只提示、不冻结的“批量删除”提示数。",
+        "cost": "同一组写入负载在 Guardian 关闭与开启时的吞吐（中位数）及其比值",
+    }}
+    if det:
+        forms = []
+        order = []
+        by = defaultdict(list)
+        for r in det:
+            if r["form"] not in by:
+                order.append(r["form"])
+            by[r["form"]].append(r)
+        for f in order:
+            rs = by[f]
+            scopes = sorted({r.get("alert_scope") for r in rs if r.get("alert_scope")})
+            forms.append({
+                "form": f, "what": rs[0].get("what"), "launch": rs[0].get("launch"), "trials": len(rs), "detected": sum(1 for r in rs if r["detected"]),
+                "files_available": rs[0]["files"],
+                "files_overwritten": stat([r["files_overwritten"] for r in rs]),
+                "files_overwritten_before_denial": stat([r.get("files_overwritten_before_first_denial") for r in rs]),
+                "ms_to_denial": stat([r.get("ms_first_write_to_first_denial") for r in rs]),
+                "alert_scope": scopes[0] if len(scopes) == 1 else scopes,
+                "recovery": sorted({r["recovery"] for r in rs}), "recovery_ms": stat([r["recovery_secs"] * 1000 for r in rs]),
+                "files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in rs),
+            })
+        out["detect"] = {
+            "forms": forms, "forms_total": len(forms),
+            "forms_always_detected": sum(1 for f in forms if f["detected"] == f["trials"]),
+            "forms_never_detected": [f["form"] for f in forms if f["detected"] == 0],
+            "trials_total": len(det), "trials_detected": sum(1 for r in det if r["detected"]),
+            "max_files_lost_after_recovery": max(r["files_lost_after_recovery"] for r in det),
+            "max_files_overwritten_before_denial_when_detected": max((r.get("files_overwritten_before_first_denial") or 0) for r in det if r["detected"]) if any(r["detected"] for r in det) else None,
+        }
+    if ben:
+        out["benign"] = {
+            "workloads": [{"workload": r["workload"], "what": r.get("what"), "ops": r.get("ops"), "secs": r4(r.get("total_secs")), "false_alarm": r["false_alarm"],
+                           "mass_delete_hints": r.get("mass_delete_hints"), "frozen": r.get("frozen"), "error": r.get("error"),
+                           "alert_reasons": r.get("alert_reasons"), "alert_files": r.get("alert_files")} for r in ben],
+            "total": len(ben), "false_alarms": [r["workload"] for r in ben if r["false_alarm"]],
+            "operations_total": sum(r.get("ops") or 0 for r in ben),
+        }
+    if cost:
+        m = lambda mode, f: med([f(r) for r in cost if r["guard"] == mode])  # noqa
+        d = {}
+        d["seqwrite_mib_per_sec"] = {"off": m("off", lambda r: r.get("seqwrite_mib_per_sec")), "freeze": m("freeze", lambda r: r.get("seqwrite_mib_per_sec"))}
+        phases = sorted({k for r in cost for k in (r.get("meta_ops_per_sec") or {})})
+        for p in phases:
+            d[f"meta_{p}_ops_per_sec"] = {"off": m("off", lambda r: (r.get("meta_ops_per_sec") or {}).get(p)), "freeze": m("freeze", lambda r: (r.get("meta_ops_per_sec") or {}).get(p))}
+        for v in d.values():
+            if v["off"] and v["freeze"]:
+                v["freeze_over_off"] = r4(v["freeze"] / v["off"])
+        d["n"] = len([r for r in cost if r["guard"] == "off"])
+        out["cost"] = d
+    return out
+
+
+# ───────────────────────────── 微基准 ─────────────────────────────
+
+def micro(raw):
+    path = os.path.join(raw, "micro.json")
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return None
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    return {"_doc": "内核库的单线程微基准（不经过 FUSE）：写入流水线各阶段的吞吐。原始输出见 raw/micro.json。",
+            "core_version": d.get("core_version"), "size": d.get("size"), "reps": d.get("reps"), "rows": d.get("rows")}
+
+
+# ───────────────────────────── 要点 ─────────────────────────────
+
+def headline(s):
+    """给 PPT / 视频 / 摘要用的少数几个数（每个都能在上面的各节里找到出处）。"""
+    h = {"_doc": "每一项都指向 summary.json 里的出处（source），引用时请一并核对口径"}
+
+    def put(key, value, unit, source, note=None):
+        if value is not None:
+            h[key] = {"value": value, "unit": unit, "source": source, **({"note": note} if note else {})}
+    tt = (s.get("timetravel") or {}).get("sizes") or {}
+    big = max(tt, key=int) if tt else None
+    if big and tt[big].get("restore_all"):
+        r = tt[big]["restore_all"]
+        put("restore_files", r["restored_files"], "files", f"timetravel.sizes.{big}.restore_all")
+        put("restore_ms", r["ms"]["median"], "ms", f"timetravel.sizes.{big}.restore_all.ms.median")
+        put("restore_new_data_bytes", r["new_data_bytes"], "bytes", f"timetravel.sizes.{big}.restore_all.new_data_bytes")
+    if big and tt[big].get("tag_ms"):
+        put("tag_ms", tt[big]["tag_ms"]["median"], "ms", f"timetravel.sizes.{big}.tag_ms.median", "与文件数无关")
+    g = (s.get("guardian") or {}).get("detect")
+    if g:
+        put("guardian_forms_detected", g["forms_always_detected"], f"of {g['forms_total']} forms", "guardian.detect.forms_always_detected")
+        put("guardian_max_files_before_denial", g["max_files_overwritten_before_denial_when_detected"], "files", "guardian.detect.max_files_overwritten_before_denial_when_detected")
+        put("guardian_files_lost", g["max_files_lost_after_recovery"], "files", "guardian.detect.max_files_lost_after_recovery")
+    b = (s.get("guardian") or {}).get("benign")
+    if b:
+        put("guardian_false_alarms", len(b["false_alarms"]), f"of {b['total']} benign workloads", "guardian.benign.false_alarms")
+    sp = ((s.get("space") or {}).get("live") or {}).get("linux")
+    if sp:
+        put("linux5_overall_ratio", sp["final"]["overall_ratio"], "×", "space.live.linux.final.overall_ratio", "Linux 6.6.1–6.6.5 五个版本的源码树整棵覆盖写入")
+        put("linux5_dedup_ratio", sp["final"]["dedup_ratio"], "×", "space.live.linux.final.dedup_ratio")
+    c = s.get("correctness") or {}
+    if c.get("difftest"):
+        put("difftest_operations", c["difftest"]["operations"], "ops", "correctness.difftest.operations")
+        put("difftest_mismatches", c["difftest"]["result_mismatches"] + c["difftest"]["tree_differences"], "", "correctness.difftest")
+    k = s.get("coretest") or {}
+    if k:
+        put("power_loss_points", k["power_loss_points"], "points", "coretest.power_loss_points")
+        put("power_loss_violations", k["power_loss_points"] - k["power_loss_ok"], "", "coretest")
+    cr = (s.get("crash") or {}).get("total")
+    if cr:
+        put("crash_rounds", cr["rounds"], "rounds", "crash.total.rounds")
+        put("crash_violations", cr["violations"], "", "crash.total.violations")
+    return h

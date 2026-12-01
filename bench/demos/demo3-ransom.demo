@@ -1,0 +1,9 @@
+# 场景三：一个程序把文件批量覆写成随机字节 —— 被熔断，一键回滚。
+@say 一个程序开始把项目里的文件逐个覆写成随机字节
+$ rewind run --name bulk-job -- overwrite-everything.sh
+@say 第 5 个文件之后，它的写入被拒绝了
+$ rewind guard status
+@say 一条命令回滚
+$ rewind guard rollback 1
+$ head -1 project/README.md
+$ rewind fsck --quick

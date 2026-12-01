@@ -1,0 +1,9 @@
+# 场景一：手滑删光，倒带回来。当前目录是挂载点，里面有示例工程 project/ 与标签 demo-start。
+@say 本想删临时文件，多敲了一个空格
+$ ls project
+$ rm -rf project/ *.tmp
+$ ls project
+@say 过去还在：用普通的 ls 就能看到删除之前的样子
+$ ls .rewind/at/demo-start/project/
+$ rewind restore project --at demo-start
+$ ls project
