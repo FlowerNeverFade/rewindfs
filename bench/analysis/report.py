@@ -477,7 +477,10 @@ def build(s, results_dir):
             r.p(table(["语料"] + [name for _, name in cols], rows), fig("space-methods", "分块方式对比"),
                 "- **内容发生平移时，内容定义分块的优势是决定性的**：tar 包里一个文件变长，后面所有内容的偏移都变了，定长分块几乎找不到重复块；在大文件中间插入、删除同理。\n"
                 "- **一大堆小文件、每次只改其中少数几个时，各种方式差不多**：未改动的文件整个重复，文件级去重就已经拿到了绝大部分好处。这种场景下 FastCDC 只略好一点——这是如实的结果。\n"
-                "- RewindFS 把文件按 4 MiB 切成定长的“区”，区内再做 FastCDC（修改一个区不会让后面的区重新分块）。与不分区的 FastCDC 相比，去重率的损失在 1–2% 以内（`fastcdc-noregion` 一行，见 summary.json）。")
+                "- RewindFS 把文件按 4 MiB 切成定长的“区”，区内再做 FastCDC（修改一个区不会让后面的区重新分块）。"
+                + (lambda region_loss: f"与不分区的 FastCDC 相比，总倍数低 {min(region_loss):.1f}%–{max(region_loss):.1f}%（有大文件的 {len(region_loss)} 份语料；`fastcdc-noregion` 一行，见 summary.json）。"
+                   if region_loss else "")([(1 - v["methods"]["fastcdc"]["overall_ratio"] / v["methods"]["fastcdc-noregion"]["overall_ratio"]) * 100
+                                            for v in sp["offline"].values() if "fastcdc-noregion" in v["methods"] and "fastcdc" in v["methods"]]))
         if sp.get("live"):
             rows = []
             for c, v in sp["live"].items():
