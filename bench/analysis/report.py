@@ -305,7 +305,8 @@ def build(s, results_dir):
                  ("4 KiB 随机写 · 每次写都 fdatasync", "perf.rand", dict(op="randwrite", fsync="each")),
                  ("创建 4 KiB 文件", "perf.meta", dict(op="create", config="small4k")),
                  ("读 4 KiB 文件", "perf.meta", dict(op="read", config="small4k")),
-                 ("stat", "perf.meta", dict(op="stat", config="empty")),
+                 ("stat · 属性在内核缓存里", "perf.meta", dict(op="stat", config="empty")),
+                 ("stat · 文件被读过之后", "perf.meta", dict(op="stat", config="small4k")),
                  ("rename", "perf.meta", dict(op="rename", config="empty")),
                  ("unlink", "perf.meta", dict(op="unlink", config="empty"))]
         faster_than_control = []          # “其中 RewindFS 自己”小于 1 的行：RewindFS 比透传对照组快
@@ -329,6 +330,9 @@ def build(s, results_dir):
                 r.p(f"### {title}", table(["操作", "原生", "FUSE 透传", "RewindFS", "单位", "透传慢了", "RewindFS 慢了", "其中 RewindFS 自己"], rows))
         r.p("“透传慢了”“RewindFS 慢了”都是相对原生文件系统的倍数，“其中 RewindFS 自己”是 RewindFS 相对透传的倍数。原生文件系统没有“重新挂载”这一档："
             "“重新挂载后首次读”一行里，原生一栏在内存盘组是页缓存里的读（它的数据本来就在内存里），在磁盘组是把文件逐出页缓存之后的读，两个 FUSE 对象在磁盘组同样逐出了后备文件。")
+        r.p("`stat` 有两行，因为它有两种截然不同的情形：属性还在内核缓存里时（刚创建或刚查过，60 秒内），请求根本不出内核，三类对象一样快；"
+            "文件被读过之后，内核不再信任缓存里的属性（访问时间变了），这一次 `stat` 要到守护进程走一趟，就是一次完整的 FUSE 往返。"
+            "图里的 `stat` 是前一种。")
         if faster_than_control:
             r.p("最后一列小于 1 的几项——" + "、".join(faster_than_control) + "——不是测量误差：透传对照组的每个请求最终都要在后备文件系统上再执行一次同样的系统调用"
                 "（打开后备文件；在 ext4 上改名还要记它自己的日志），而 RewindFS 的元数据常驻内存，这些请求只是一次查表，或者一次更新加一条稍后成批落盘的日志。"
