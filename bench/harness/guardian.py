@@ -282,8 +282,10 @@ def multi(sink, args):
 
 
 def weak_kind(head):
-    """与内核的文件头识别一致的两个“弱特征”：只看开头两个字节就认定格式的那两种。"""
+    """与内核的文件头识别（rewind-core 的 entropy::sniff）一致的三个“弱特征”：只看开头两个字节就认定格式的那三种。"""
     if len(head) >= 2:
+        if head[0] == 0x1F and head[1] == 0x8B:
+            return "gzip-header"
         if head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and head[1] != 0xFF:
             return "mp3-frame-sync"
         if head[0] & 0x0F == 8 and head[0] >> 4 <= 7 and ((head[0] << 8) | head[1]) % 31 == 0:
@@ -295,8 +297,8 @@ def weak(sink, args):
     """专项检查：随机内容恰好“长得像”一个压缩格式时，Guardian 不计分 —— 这个盲区有多大。
 
     Guardian 不给“写入的是合法压缩 / 多媒体格式”的改写计分（否则所有压缩操作都会误报），而格式是看文件头认的。
-    大多数格式的文件头有 3 个字节以上，随机内容撞上的概率可以忽略；但 zlib 流和不带标签的 MP3 只有两个字节的特征，
-    随机内容有大约 0.15% 的概率恰好以它们开头。本检查把 N 个文本文件逐个整体覆写成随机字节（Guardian 设为只告警、
+    大多数格式的文件头有 3 个字节以上，随机内容撞上的概率可以忽略；但 zlib 流、gzip 和不带标签的 MP3 只有两个字节的特征，
+    65536 种开头里有 98 种（zlib 66、MP3 31、gzip 1）会被认作这三种格式，随机内容撞上的概率约 0.15%。本检查把 N 个文本文件逐个整体覆写成随机字节（Guardian 设为只告警、
     不冻结，所以全部都会被改写），然后数一数有多少次改写没有被标记为可疑，并逐个看它们的开头两个字节。
     """
     n = args.weak_files
@@ -344,7 +346,7 @@ def weak(sink, args):
         row = dict(test="weak-signature", files=n, seed=args.weak_seed, secs=secs, writes_logged=len(writes), unflagged=len(unflagged), unflagged_kinds=kinds,
                    predicted_from_first_two_bytes=len(expected), unflagged_equals_predicted=(got == sorted(expected)),
                    unflagged_samples=[{"path": p, "first_two_bytes": heads.get(p, b"").hex(), "kind": weak_kind(heads.get(p, b""))} for p in got[:12]],
-                   theoretical_probability=31 / 65536 + sum(1 for a in range(8, 128, 16) for b in range(256) if ((a << 8) | b) % 31 == 0) / 65536)
+                   theoretical_probability=sum(1 for a in range(256) for b in range(256) if weak_kind(bytes([a, b]))) / 65536)
         sink.put(**row, **t.describe())
         log(f"weak-signature: {n} files overwritten with random bytes, {len(writes)} writes logged, {len(unflagged)} not flagged {kinds};"
             f" predicted from the first two bytes: {len(expected)}; same set: {row['unflagged_equals_predicted']}")

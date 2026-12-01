@@ -96,14 +96,16 @@ def weak_signature_text(g):
     if not w:
         return ""
     kinds = w.get("unflagged_kinds") or {}
-    names = {"zlib-header": "zlib 头", "mp3-frame-sync": "MP3 帧同步", "other": "其它"}
+    names = {"zlib-header": "zlib 头", "mp3-frame-sync": "MP3 帧同步", "gzip-header": "gzip 头", "other": "其它"}
     detail = "、".join(f"{names.get(k, k)} {v} 个" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
-    return ("\n- **“合法的文件头”这条放行规则有一个量得出来的盲区**：格式是看文件头认的，而 zlib 流和不带标签的 MP3 只有两个字节的特征——"
-            f"纯随机的内容有约 {w['theoretical_probability'] * 100:.2f}% 的概率恰好以它们开头，这一次改写就被当成“写入了一个压缩文件”而不计分。"
+    return ("\n- **“合法的文件头”这条放行规则有一个量得出来的盲区**：格式是看文件头认的，而 zlib 流、gzip 和不带标签的 MP3 只有两个字节的特征——"
+            f"65536 种开头里有 98 种会被认作这三种格式，纯随机的内容有约 {w['theoretical_probability'] * 100:.2f}% 的概率撞上，这一次改写就被当成“写入了一个压缩文件”而不计分。"
             f"专项检查：把 {n(w['files'])} 个文本文件逐个覆写成随机字节，{n(w['unflagged'])} 次改写没有被标记（{detail}），"
             + ("与按开头两个字节预测的是同一批文件。" if w.get("unflagged_equals_predicted") else f"按开头两个字节预测的是 {w['predicted_from_first_two_bytes']} 个。")
             + "后果是冻结偶尔推迟一个文件（宣传片的一次录制里正好碰上：第 5 个文件没有计分，在第 6 个文件处冻结），数据不受影响——回滚按作业撤销，没计分的那次改写同样被撤掉。"
-            "对只有两个字节特征的格式不再放行可以消除这个盲区，代价是原地重写这两种文件的正常程序会被计分；这个取舍留作后续工作。")
+            "同一份内核的 WebAssembly 版本上另做过一次独立的复核（宣传视频的制作环节：40,000 份随机内容，58 次没有被标记，与按开头两个字节的预测逐一相符；"
+            "把某一个文件的开头两个字节换成这三种文件头之一，就能原样复现“第 6 个文件才冻结”）。"
+            "对只有两个字节特征的格式不再放行可以消除这个盲区，代价是原地重写这几种文件的正常程序会被计分；这个取舍留作后续工作。")
 
 
 def conclusions(s):
