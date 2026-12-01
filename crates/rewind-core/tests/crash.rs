@@ -268,3 +268,129 @@ fn a_store_with_data_but_no_genesis_is_never_reinitialized() {
     let fresh = Fs::open(Arc::new(MemBackend::new()), small_chunk_opts(), T0).unwrap();
     assert_eq!(fresh.head(), 0);
 }
+
+// ───────────── 垃圾回收与“准备好了、还没提交”的写入（评测发现的缺陷 #5） ─────────────
+
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut r = Rng::new(seed);
+    (0..len).map(|_| (r.next() >> 24) as u8).collect()
+}
+
+/// 写入分两步：`prepare_write`（只读锁；分块、去重、把新块写进仓库）与 `commit_write`（写锁；一条日志）。
+/// 两步之间不持锁，这段时间里如果做了一次垃圾回收，这次提交要引用的块可能已经被回收：
+/// 提交必须发现这一点（`ESTALE`，由调用方重新准备），而不是留下一个引用了不存在的块的版本。
+#[test]
+fn gc_between_prepare_and_commit_never_leaves_a_dangling_chunk() {
+    use rewind_core::wbuf::WriteBuf;
+    let be = Arc::new(MemBackend::new());
+    let mut opts = small_chunk_opts();
+    opts.segment_max = 4096; // 每个段只装得下几个块：回收时整段整段地处理
+    let mut fs = Fs::open(be.clone(), opts.clone(), T0).unwrap();
+    let mut t = 0i64;
+    let mut ctx = || {
+        t += 1;
+        Ctx::new(T0 + t * SEC, 0).with_ids(1000, 1000)
+    };
+
+    // (a) 这次写入自己刚写进仓库的新块：提交之前没有任何版本引用它，在回收器眼里就是垃圾。
+    let fresh = fs.create(&ctx(), ROOT_INO, b"fresh.bin", Kind::File, 0o644, 0, None).unwrap();
+    let data = noise(1, 20_000);
+    let mut wb = WriteBuf::new(0);
+    wb.write(0, &data);
+    let prepared = fs.prepare_write(fresh, &wb).unwrap();
+    assert!(prepared.new_bytes > 0);
+    let chunks_before = fs.store().stats().chunks;
+    fs.gc(fs.head(), false).unwrap();
+    assert!(fs.store().stats().chunks < chunks_before, "the collector must have taken the not-yet-committed chunks");
+    let e = fs.commit_write(&ctx(), prepared, 0).unwrap_err();
+    assert_eq!(e.errno, Errno::ESTALE, "the commit must notice that its chunks are gone");
+    // 重新准备：缺的块被当作新块重新写入；这一次提交成功，内容读得出来。
+    let prepared = fs.prepare_write(fresh, &wb).unwrap();
+    fs.commit_write(&ctx(), prepared, 0).unwrap();
+    assert_eq!(fs.read_all(fresh, None).unwrap(), data);
+
+    // (b) 去重时认定“仓库里已经有了”的块：当时只被将要裁掉的历史引用，随后被回收。
+    let old = fs.create(&ctx(), ROOT_INO, b"old.bin", Kind::File, 0o644, 0, None).unwrap();
+    let shared = noise(2, 20_000);
+    fs.write_file(&ctx(), old, &shared).unwrap();
+    fs.unlink(&ctx(), ROOT_INO, b"old.bin", false).unwrap(); // 现在只有历史还引用这些块
+    let copy = fs.create(&ctx(), ROOT_INO, b"copy.bin", Kind::File, 0o644, 0, None).unwrap();
+    let mut wb = WriteBuf::new(0);
+    wb.write(0, &shared);
+    let prepared = fs.prepare_write(copy, &wb).unwrap();
+    assert_eq!(prepared.new_bytes, 0, "everything deduplicates against the deleted file's chunks");
+    fs.gc(fs.head(), false).unwrap(); // 裁掉全部历史：那些块成了垃圾
+    assert_eq!(fs.commit_write(&ctx(), prepared, 0).unwrap_err().errno, Errno::ESTALE);
+    let prepared = fs.prepare_write(copy, &wb).unwrap();
+    assert!(prepared.new_bytes > 0, "the second attempt stores the chunks again");
+    fs.commit_write(&ctx(), prepared, 0).unwrap();
+    assert_eq!(fs.read_all(copy, None).unwrap(), shared);
+
+    // (c) 没有回收发生时，提交不受任何影响（代数没变，连复查都不做）。
+    let plain = fs.create(&ctx(), ROOT_INO, b"plain.bin", Kind::File, 0o644, 0, None).unwrap();
+    let mut wb = WriteBuf::new(0);
+    wb.write(0, &noise(3, 9_000));
+    let prepared = fs.prepare_write(plain, &wb).unwrap();
+    fs.commit_write(&ctx(), prepared, 0).unwrap();
+
+    // 一致性检查通过；“崩溃”（不做检查点直接重新打开）之后，三个文件都在，内容不变。
+    let report = fs.fsck(true).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    fs.sync().unwrap();
+    let head = fs.head();
+    drop(fs);
+    let fs = Fs::open(be, opts, T0).unwrap();
+    assert_eq!(fs.head(), head, "recovery must not cut the journal short");
+    assert_eq!(fs.read_all(fresh, None).unwrap(), data);
+    assert_eq!(fs.read_all(copy, None).unwrap(), shared);
+    assert!(fs.fsck(true).unwrap().errors.is_empty());
+}
+
+/// 活动段中间的一个块坏了（位翻转），随后崩溃重启：只损失引用了它的那个文件版本，
+/// 它之后的事务一条都不能少 —— 这是介质损坏，不是“掉电时没来得及落盘”。
+#[test]
+fn a_damaged_chunk_in_the_active_segment_costs_one_file_not_the_journal_tail() {
+    let be = Arc::new(MemBackend::new());
+    let opts = small_chunk_opts();
+    let mut fs = Fs::open(be.clone(), opts.clone(), T0).unwrap();
+    let mut t = 0i64;
+    let mut ctx = || {
+        t += 1;
+        Ctx::new(T0 + t * SEC, 0).with_ids(1000, 1000)
+    };
+    let contents: Vec<Vec<u8>> = (0..5u64).map(|i| noise(40 + i, 9_000)).collect();
+    let mut inos = Vec::new();
+    for (i, data) in contents.iter().enumerate() {
+        let ino = fs.create(&ctx(), ROOT_INO, format!("f{i}.bin").as_bytes(), Kind::File, 0o644, 0, None).unwrap();
+        fs.write_file(&ctx(), ino, data).unwrap();
+        inos.push(ino);
+    }
+    fs.create(&ctx(), ROOT_INO, b"later-dir", Kind::Dir, 0o755, 0, None).unwrap();
+    let head = fs.head();
+    fs.sync().unwrap();
+    drop(fs); // 崩溃：没有检查点，全靠重放日志
+
+    // 在段文件里找到 f1 的一段内容，翻转其中一个比特。
+    let name = "chunks-000001.seg";
+    let mut seg = be.read_all(name).unwrap();
+    let needle = &contents[1][100..132];
+    let pos = seg.windows(needle.len()).position(|w| w == needle).expect("f1's data is stored uncompressed in the active segment");
+    seg[pos + 7] ^= 0x04;
+    be.put(name, &seg).unwrap();
+
+    let mut fs = Fs::open(be.clone(), opts, T0).unwrap();
+    assert_eq!(fs.head(), head, "one flipped bit must not cost the transactions after it");
+    assert!(fs.state().resolve("/later-dir", None).is_ok());
+    for (i, data) in contents.iter().enumerate() {
+        match fs.read_all(inos[i], None) {
+            Ok(got) => assert_eq!((i != 1, &got), (true, data), "file #{i}"),
+            Err(e) => assert_eq!((i, e.errno), (1, Errno::EIO), "only the damaged file may fail, and with EIO"),
+        }
+    }
+    let report = fs.fsck(false).unwrap();
+    assert!(!report.errors.is_empty() && report.errors.iter().all(|e| e.contains("missing")), "fsck must name the missing chunk: {:?}", report.errors);
+    // 自愈：把同样的内容再写一遍，坏掉的块被重新存下。
+    fs.write_file(&ctx(), inos[1], &contents[1]).unwrap();
+    assert_eq!(fs.read_all(inos[1], None).unwrap(), contents[1]);
+    assert!(fs.fsck(true).unwrap().errors.is_empty());
+}

@@ -184,6 +184,7 @@ pub const FLAG_PARTIAL: u8 = 1; // 写缓冲超限产生的中间提交
 pub const FLAG_SUSPICIOUS: u8 = 2; // 被 Guardian 判为可疑
 pub const FLAG_CONT: u8 = 4; // 紧接在一次中间提交之后、属于同一次“保存”的后续提交
 pub const FLAG_BY_RESTORE: u8 = 8; // 由 restore/undo 产生
+pub const FLAG_ATTRS: u8 = 16; // setattr 明确指定了权限位或属主（哪怕与原值相同；区别于只改时间戳）
 
 /// `u8` 编码的“不适用”。
 pub const U8_NA: u8 = 255;

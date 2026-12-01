@@ -461,3 +461,65 @@ fn a_removed_hard_link_does_come_back() {
     assert_eq!((res.undone_ops, res.skipped_ops), (1, 0));
     w.h.check_fsck("after undo");
 }
+
+// ───────────── 别人“什么都没改变”的操作 ─────────────
+
+fn chmod(w: &mut World, path: &str, mode: u32) {
+    let ino = w.h.ino(path);
+    let ctx = w.h.ctx();
+    w.h.fs.setattr(&ctx, ino, rewind_core::fs::SetAttr { mode: Some(mode), ..Default::default() }).unwrap();
+    w.h.snap();
+}
+
+fn mode_of(w: &World, path: &str) -> u32 {
+    w.h.fs.stat(w.h.ino(path), None).unwrap().attr.mode & 0o777
+}
+
+/// 人明确地执行了 `chmod 600`，只是恰好 Agent 先一步把它改成了 600，所以这次 chmod “什么都没改变”。
+/// 撤销 Agent 时不能越过它：否则权限回到 644，等于替人反悔（评测的重叠撤销测试发现的情形）。
+#[test]
+fn an_explicit_chmod_by_someone_else_counts_even_when_it_changes_nothing() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    chmod(&mut w, "/p/x.txt", 0o600);
+    w.h.actor = w.human;
+    chmod(&mut w, "/p/x.txt", 0o600);
+    let res = w.undo(true, None);
+    assert_eq!(mode_of(&w, "/p/x.txt"), 0o600, "the human asked for 600 and must keep it");
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops, res.seq), (0, 1, None));
+
+    // 夹在中间时同理：Agent 追加 → Agent chmod 600 → 人 chmod 600 → Agent 再改写。只撤销最后那次改写。
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.write_at("/p/z.txt", 11, b"agent line\n").unwrap();
+    chmod(&mut w, "/p/z.txt", 0o600);
+    w.h.actor = w.human;
+    chmod(&mut w, "/p/z.txt", 0o600);
+    w.h.actor = w.agent;
+    w.h.write_file("/p/z.txt", b"agent rewrote everything\n").unwrap();
+    let res = w.undo(true, None);
+    assert_eq!(w.text("/p/z.txt"), "original z\nagent line\n", "back to what the human last saw and approved");
+    assert_eq!(mode_of(&w, "/p/z.txt"), 0o600);
+    assert_eq!(res.conflicts.len(), 1, "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops), (1, 2));
+}
+
+/// 只改时间戳的操作（touch）不是对内容或权限的表态：它不挡撤销。
+#[test]
+fn a_touch_by_someone_else_does_not_block_the_undo() {
+    let mut w = world();
+    w.h.actor = w.agent;
+    w.h.write_file("/p/x.txt", b"agent edit 1\n").unwrap();
+    w.h.actor = w.human;
+    let ino = w.h.ino("/p/x.txt");
+    let ctx = w.h.ctx();
+    w.h.fs.setattr(&ctx, ino, rewind_core::fs::SetAttr { mtime: Some(ctx.now), ..Default::default() }).unwrap();
+    w.h.snap();
+    w.h.actor = w.agent;
+    w.h.write_file("/p/x.txt", b"agent edit 2\n").unwrap();
+    let res = w.undo(true, None);
+    assert_eq!(w.text("/p/x.txt"), "original x\n");
+    assert!(res.conflicts.is_empty(), "{:?}", res.conflicts);
+    assert_eq!((res.undone_ops, res.skipped_ops), (2, 0));
+}

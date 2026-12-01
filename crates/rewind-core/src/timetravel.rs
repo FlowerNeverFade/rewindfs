@@ -566,10 +566,13 @@ impl Fs {
         let actor_name =
             |seq: Seq| -> String { st.actor_of_seq(seq).and_then(|a| st.actor(a)).map(|a| format!("{}[{}]", a.comm, a.pid)).unwrap_or_else(|| "?".into()) };
         let alive = |ino: Ino| ino == ROOT_INO || st.inodes.get(&ino).is_some_and(|i| i.latest().nlink > 0);
+        // 别人对这个对象的一次“表态”：改变了内容 / 属性的版本；或者一次明确指定了权限位 / 属主的 setattr ——
+        // 哪怕值没有变。它之所以没变，可能正是因为该操作者先把它改成了那个值；撤销时越过它，就等于替别人反悔。
+        let explicit_attrs = |seq: Seq| st.op(seq).is_some_and(|o| o.kind == OpKind::SetAttr && o.flags & FLAG_ATTRS != 0);
         // 这个 inode 是否被“别人”改过内容。
         let touched_by_others = |ino: Ino| -> Option<Seq> {
             let vs = &st.inodes.get(&ino)?.versions;
-            (1..vs.len()).find(|&j| !is_ours(vs[j].seq) && vs[j].data_differs(&vs[j - 1])).map(|j| vs[j].seq)
+            (1..vs.len()).find(|&j| !is_ours(vs[j].seq) && (vs[j].data_differs(&vs[j - 1]) || explicit_attrs(vs[j].seq))).map(|j| vs[j].seq)
         };
 
         let total_ops = st.ops.iter().filter(|o| is_ours(o.seq)).count() as u64;
@@ -606,18 +609,20 @@ impl Fs {
             let vs = &inode.versions;
             let ours = |i: usize| is_ours(vs[i].seq);
             let differs = |i: usize| vs[i].data_differs(&vs[i - 1]);
+            // 一个“算数”的版本：改变了数据，或者是别人的一次明确表态（见上）。
+            let counts = |i: usize| differs(i) || (!ours(i) && explicit_attrs(vs[i].seq));
             let created = ours(0);
-            let foreign = (1..vs.len()).find(|&i| !ours(i) && differs(i));
+            let foreign = (1..vs.len()).find(|&i| !ours(i) && counts(i));
             if created && !(foreign.is_some() && alive(*ino)) {
                 continue; // 从头到尾只有该操作者动过它（或者它已经不在了）：整个对象交给下面的名字规则
             }
-            let Some(last) = (1..vs.len()).rev().find(|&i| differs(i)) else { continue };
+            let Some(last) = (1..vs.len()).rev().find(|&i| counts(i)) else { continue };
             // 末尾那一串属于我们的改动从哪里开始。现在的内容是别人写的 → 这一串是空的（first = last + 1）。
             let mut first = last + 1;
             if ours(last) {
                 first = last;
                 // 向前越过我们自己的改动（以及不改变内容的版本），找到这一串改动的起点。
-                while first > 1 && (ours(first - 1) || !differs(first - 1)) {
+                while first > 1 && (ours(first - 1) || !counts(first - 1)) {
                     first -= 1;
                 }
             }
@@ -643,7 +648,7 @@ impl Fs {
                     && Self::content_equal(&now.content, &then.content);
                 if !same {
                     let why = if first <= last {
-                        let b = (i0 + 1..=base).find(|&i| !ours(i) && differs(i)).unwrap_or(base);
+                        let b = (i0 + 1..=base).find(|&i| !ours(i) && counts(i)).unwrap_or(base);
                         format!(
                             "更早的修改（@{}）已被 {} 的修改（@{}）盖在下面，未撤销；只撤销了 @{} 之后的部分",
                             vs[i0].seq,

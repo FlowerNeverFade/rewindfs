@@ -220,6 +220,8 @@ struct Window {
     deletes: VecDeque<TimeNs>,
     /// 新建的、无法识别类型的高熵文件：(时间, 所在目录, inode, 大小)。
     pending: VecDeque<(TimeNs, Ino, Ino, u64)>,
+    /// 刚被清空的、原本有内容的文件：(时间, inode, 原内容是明文, 原内容有可识别的类型)。
+    emptied: VecDeque<(TimeNs, Ino, bool, bool)>,
     active_alert: Option<u32>,
     /// 本轮可疑活动的第一个操作（窗口内的事件会过期，这个值不会，直到活动彻底停下）。
     episode: Option<Seq>,
@@ -237,6 +239,7 @@ impl Window {
             && self.events.back().is_none_or(|e| e.time < horizon)
             && self.deletes.back().is_none_or(|t| *t < horizon)
             && self.pending.back().is_none_or(|p| p.0 < horizon)
+            && self.emptied.back().is_none_or(|p| p.0 < horizon)
     }
 }
 
@@ -332,6 +335,7 @@ impl Guardian {
         let w = self.windows.entry(root).or_default();
         w.events.clear();
         w.pending.clear();
+        w.emptied.clear();
         w.episode = None;
         if state == AlertState::Released {
             self.frozen.remove(&root);
@@ -444,6 +448,9 @@ impl Guardian {
         while w.pending.front().is_some_and(|p| p.0 < horizon) {
             w.pending.pop_front();
         }
+        while w.emptied.front().is_some_and(|p| p.0 < horizon) {
+            w.emptied.pop_front();
+        }
         if w.events.is_empty() && w.active_alert.is_none() {
             w.episode = None;
         }
@@ -453,11 +460,13 @@ impl Guardian {
         let mut hit: Option<(f32, Reason, bool)> = None;
         match o.kind {
             OpKind::Write | OpKind::Truncate => {
-                let existed = o.size_before >= 64;
+                // “原来有实际内容”：大小够，并且不是只有空洞 —— 预分配出来、从没写过东西的文件
+                // （下载工具先 ftruncate 再填充）没有什么可失去的，往里面写不算“改写已有文件”。
+                let existed = o.size_before >= 64 && o.old_magic != Magic::Empty;
+                let jump = o.old_entropy.is_some_and(|e| e <= cfg.entropy_low);
                 if existed && cipher_like {
                     let full = o.shared.is_none_or(|s| s < 0.25);
                     let type_lost = o.old_magic.is_known() && !o.new_magic.is_known();
-                    let jump = o.old_entropy.is_some_and(|e| e <= cfg.entropy_low);
                     if full {
                         // 旧内容本来就是无法识别的高熵数据（随机数据、不认识的二进制格式）时证据弱得多：
                         // “把明文变成密文”才是要抓的行为，“把一堆随机数换成另一堆随机数”通常是正常程序。
@@ -467,12 +476,26 @@ impl Guardian {
                     } else if jump && o.written >= 4096 {
                         hit = Some((1.5, Reason::PartialOverwrite, false));
                     }
-                } else if o.size_before == 0 && cipher_like {
-                    // 只记最近的若干个：列表有上限，后面的查找才不会随文件数增长。
-                    if w.pending.len() >= 512 {
-                        w.pending.pop_front();
+                } else if existed && o.written == 0 && o.size_after < 64 {
+                    // 把一个有内容的文件清空。单看这一步不计分（清空日志再正常不过），但要记下来：
+                    // 紧接着往同一个文件里填高熵内容，就是分两步完成的整体改写 —— 不能因为多调了一次 truncate 就算不到头上。
+                    if w.emptied.len() >= 512 {
+                        w.emptied.pop_front();
                     }
-                    w.pending.push_back((o.time, o.parent, o.ino, o.size_after));
+                    w.emptied.push_back((o.time, o.ino, jump, o.old_magic.is_known()));
+                } else if !existed && cipher_like {
+                    if let Some(pos) = w.emptied.iter().position(|e| e.1 == o.ino) {
+                        let (_, _, plain, known) = w.emptied.remove(pos).unwrap();
+                        let type_lost = known && !o.new_magic.is_known();
+                        hit = Some((if plain || type_lost { 3.0 } else { 1.0 }, Reason::Overwrite, type_lost));
+                    } else {
+                        // 一个新写出来的高熵文件：本身不可疑，记下来以便与随后的“删除原文件 / 改名覆盖”配对。
+                        // 只记最近的若干个：列表有上限，后面的查找才不会随文件数增长。
+                        if w.pending.len() >= 512 {
+                            w.pending.pop_front();
+                        }
+                        w.pending.push_back((o.time, o.parent, o.ino, o.size_after));
+                    }
                 }
             }
             OpKind::Unlink => {
@@ -886,5 +909,75 @@ mod tests {
             g.observe(&o);
         }
         assert!(g.tracked_scopes() <= 2 * PRUNE_MIN, "{} windows kept", g.tracked_scopes());
+    }
+
+    // ───────────── 分两步的改写；预分配 ─────────────
+
+    #[test]
+    fn emptying_a_file_first_does_not_dodge_the_score() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        let mut froze_at = None;
+        for i in 0..10u64 {
+            // 第一步：truncate(path, 0)。
+            let mut t = obs(2 * i + 1, i as i64 * 200, OpKind::Truncate, 100 + i);
+            t.size_after = 0;
+            t.written = 0;
+            t.entropy = None;
+            t.shared = None;
+            t.new_magic = Magic::Empty;
+            assert!(!g.observe(&t).suspicious, "emptying a file is not suspicious by itself");
+            // 第二步：往这个（现在是空的）文件里写高熵内容。
+            let mut w = obs(2 * i + 2, i as i64 * 200 + 50, OpKind::Write, 100 + i);
+            w.size_before = 0;
+            w.old_entropy = None;
+            w.old_magic = Magic::Empty;
+            w.shared = None;
+            let v = g.observe(&w);
+            assert!(v.suspicious, "file #{i}: the two steps together are a whole-file rewrite");
+            if v.froze {
+                froze_at = Some(i + 1);
+                break;
+            }
+        }
+        assert_eq!(froze_at, Some(5));
+    }
+
+    #[test]
+    fn emptying_logs_and_filling_preallocated_files_is_ordinary() {
+        let mut g = Guardian::new(GuardMode::Freeze, GuardConfig::default());
+        for i in 0..60u64 {
+            // 清空一批日志文件，然后往里面写普通文本。
+            let mut t = obs(4 * i + 1, i as i64 * 20, OpKind::Truncate, 100 + i);
+            t.size_after = 0;
+            t.written = 0;
+            t.entropy = None;
+            t.new_magic = Magic::Empty;
+            assert!(!g.observe(&t).suspicious);
+            let mut w = obs(4 * i + 2, i as i64 * 20 + 5, OpKind::Write, 100 + i);
+            w.size_before = 0;
+            w.old_magic = Magic::Empty;
+            w.old_entropy = None;
+            w.entropy = Some(4.7);
+            w.new_magic = Magic::Text;
+            assert!(!g.observe(&w).suspicious);
+            // 下载工具：先预分配（只有空洞，没有任何内容），再填入高熵数据。
+            let mut p = obs(4 * i + 3, i as i64 * 20 + 10, OpKind::Truncate, 1000 + i);
+            p.size_before = 0;
+            p.size_after = 1 << 20;
+            p.written = 0;
+            p.entropy = None;
+            p.old_magic = Magic::Empty;
+            p.old_entropy = None;
+            p.new_magic = Magic::Empty;
+            assert!(!g.observe(&p).suspicious);
+            let mut f = obs(4 * i + 4, i as i64 * 20 + 15, OpKind::Write, 1000 + i);
+            f.size_before = 1 << 20;
+            f.size_after = 1 << 20;
+            f.written = 1 << 20;
+            f.old_magic = Magic::Empty;
+            f.old_entropy = None;
+            assert!(!g.observe(&f).suspicious, "file #{i}: there was nothing in it to overwrite");
+        }
+        assert!(g.alerts().is_empty());
     }
 }

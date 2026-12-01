@@ -103,6 +103,8 @@ pub struct Prepared {
     magic: Magic,
     old_magic: Magic,
     old_entropy: Option<f32>,
+    /// 开始准备时块仓库的回收代数（见 [`ChunkStore::removals`]）。
+    store_gen: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -221,13 +223,18 @@ impl Fs {
                     if txn.head.seq <= s.head {
                         // 已包含在检查点里
                     } else {
-                        // 日志记录完好，但它引用的块没来得及落盘：从这里起全部丢弃。
-                        for p in &txn.prims {
-                            if let Prim::SetContent { regions, .. } = p {
-                                if regions.iter().flat_map(|(_, c)| c).any(|c| !store.contains(&c.hash)) {
-                                    break 'replay;
-                                }
-                            }
+                        // 日志记录完好，但它引用的块不在仓库里。两种可能：
+                        //  - 掉电时块没来得及落盘（先写块、后写日志，但两者都还没 fsync）：这条事务从未被确认过，
+                        //    从这里起全部丢弃，恢复出的状态是已提交历史的一个前缀；
+                        //  - 块落过盘，后来在段中间坏掉了（位翻转），打开时被跳过：这是介质损坏，不是掉电。
+                        //    此时若照样截断，一个比特就会连带丢掉它之后的全部事务。所以照常重放：
+                        //    只有引用了坏块的那个文件版本读不出来（EIO，fsck 会报告），别的毫发无损。
+                        let missing = txn.prims.iter().any(|p| match p {
+                            Prim::SetContent { regions, .. } => regions.iter().flat_map(|(_, c)| c).any(|c| !store.contains(&c.hash)),
+                            _ => false,
+                        });
+                        if missing && store.damaged_at_open() == 0 {
+                            break 'replay;
                         }
                         s.apply_txn(txn)?;
                     }
@@ -691,6 +698,9 @@ impl Fs {
             tx.sum = Summary::new(ino, tx.st.path_of(ino, None));
             tx.sum.size_before = v.size;
             tx.sum.size_after = v.size;
+            if a.mode.is_some() || a.uid.is_some() || a.gid.is_some() {
+                tx.sum.flags |= FLAG_ATTRS;
+            }
             tx.exec(Prim::SetAttr { ino, mode: a.mode, uid: a.uid, gid: a.gid, atime: a.atime, mtime: a.mtime })
         })?;
         self.stat(ino, None)
@@ -713,6 +723,8 @@ impl Fs {
     /// 新块经 BLAKE3 → 去重 → LZ4 → 追加进段文件。多个逻辑区并行处理。
     pub fn prepare_write(&self, ino: Ino, wb: &WriteBuf) -> Result<Prepared> {
         const R: u64 = REGION_SIZE as u64;
+        // 必须在第一次去重判断之前读取：之后任何一次回收都会让代数前进，提交时据此复查。
+        let store_gen = self.store.removals();
         let inode = self.st.inode(ino)?;
         let v = inode.latest();
         let map = match &v.content {
@@ -849,13 +861,27 @@ impl Fs {
             magic,
             old_magic,
             old_entropy: entropy_from_u8(v.entropy),
+            store_gen,
         })
     }
 
     /// 写入流水线的第二步（需要写锁）：一次元数据更新 + 一条日志。
     ///
     /// 若自 `prepare_write` 以来该文件的内容被别的事务改过，返回 `ESTALE`，调用方重新 prepare。
+    ///
+    /// **不变式：已提交的版本只引用仓库里确实存在的块。** prepare 与 commit 之间不持锁，这段时间里如果做过
+    /// 垃圾回收（或者有坏块被遗忘），这次提交要引用的块可能已经不在了：
+    ///
+    /// - 去重时认定“已有”的块，当时只被即将裁掉的历史引用，随后被回收；
+    /// - 这次写入自己刚写进仓库的新块，在提交之前还没有任何版本引用它，在回收器眼里就是垃圾。
+    ///
+    /// 两种情况都会留下一个读不出来的文件；更糟的是崩溃恢复时，重放到这条事务会认定“数据没来得及落盘”，
+    /// 把它连同之后的所有事务一起丢掉。所以只要回收代数变过，就逐块确认；有缺的返回 `ESTALE`，
+    /// 调用方重新 prepare —— 那时缺的块会被当作新块重新写入。
     pub fn commit_write(&mut self, ctx: &Ctx, p: Prepared, flags: u8) -> Result<CommitInfo> {
+        if self.store.removals() != p.store_gen && p.regions.iter().flat_map(|(_, c)| c).any(|c| !self.store.contains(&c.hash)) {
+            return Err(FsError::with(Errno::ESTALE, "chunks were garbage-collected since prepare_write"));
+        }
         let kind = if p.written == 0 { OpKind::Truncate } else { OpKind::Write };
         let size = p.size;
         let new_bytes = p.new_bytes;

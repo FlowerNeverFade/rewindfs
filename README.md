@@ -157,7 +157,7 @@ rewind gc --keep 7d                                        只保留最近一段
 ## 测试
 
 ```bash
-cargo test -p rewind-core            # 内核：82 项，约 10 秒
+cargo test -p rewind-core            # 内核：88 项，约 10 秒
 bash scripts/check.sh                # 格式 → clippy → 内核测试 → release 构建 → 真实挂载冒烟测试（57 项）
 bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/*/   # git / sqlite / cargo / tar / 并发写 / 1 GiB 读写
 ```
@@ -168,6 +168,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 | 恢复与撤销 | 把任意子树恢复到任意时刻，该路径之下与当时完全一致、之外丝毫不动；两个操作者交错操作后撤销其中一个：互不相干时结果与“只有另一个人做过事”逐字节相同，改到同一个文件时绝不拼出历史上不存在的状态，撤不了的部分逐项报告。 |
 | 数据损坏 | 翻转段文件里的任意一个字节：读到的要么是原来的内容、要么是 `EIO`，绝不是错的数据；损坏只影响它所在的那一个块；相同内容再次写入即自愈。 |
 | 故障注入 | 模拟任意一次写入途中掉电（未 fsync 的数据可能只落下一部分，文件之间没有先后保证），在 240 个随机掉电点上验证：恢复结果是已提交历史的前缀、已 fsync 的数据不丢、历史完好、恢复后可继续使用。 |
+| 并发压力 | 十几个进程同时随机读写、改名、删除，同时不停地做恢复、打标签和垃圾回收；每次回收之后立刻做一致性检查。 |
 | 真实挂载 | 基本操作、三个核心场景、Guardian 在四种启动方式下（单个作业、每个文件一个进程的脚本、在交互式 shell 里敲的循环、每个文件一个脱离了进程树的后台进程）都能熔断并回滚、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
 | 独立评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
 

@@ -42,6 +42,14 @@ api_hammer() {
         "$R" restore d1 --at 2s --dry-run --json > /dev/null 2>&1
         ls -R .rewind/at/2s/ > /dev/null 2>&1
         "$R" actors --json > /dev/null || echo "actors failed" >> "$W/api-errors"
+        # 每隔几轮做一次真正的垃圾回收（只留最近 5 秒的历史）：回收器与正在进行的写入、提交并发。
+        # 这正是评测的崩溃测试抓到“回收掉了尚未提交的写入所依赖的块”那个缺陷的场景；最后的 fsck 会查出任何悬空的块。
+        if [ $((n % 4)) -eq 3 ]; then
+            "$R" gc --keep 5s > /dev/null 2>&1 || echo "gc failed" >> "$W/api-errors"
+            echo x >> "$W/gc.count"
+            # 回收之后立刻查一遍：悬空的块如果等到最后才查，多半已经随着旧版本一起被下一次回收抹掉了。
+            "$R" fsck --quick --no-color > "$W/fsck-live.out" 2>&1 || { echo "round $n:"; grep -m 3 -E "✗|missing|problem" "$W/fsck-live.out"; } >> "$W/fsck-errors"
+        fi
         n=$((n + 1))
     done
     echo "$n" > "$W/api.count"
@@ -58,12 +66,13 @@ done
 wait
 
 ops=0; for f in "$W"/worker-*.count; do ops=$((ops + $(cat "$f"))); done
-echo "workers: $N processes, $ops operations in ${DUR}s; API rounds: $(cat "$W/api.count" 2>/dev/null || echo 0)"
+echo "workers: $N processes, $ops operations in ${DUR}s; API rounds: $(cat "$W/api.count" 2>/dev/null || echo 0); concurrent GC runs: $(wc -l < "$W/gc.count" 2>/dev/null || echo 0)"
 [ -s "$W/api-errors" ] && { echo "API ERRORS:"; sort "$W/api-errors" | uniq -c; }
 kill -0 "$PID" 2>/dev/null && echo "daemon alive (RSS $(awk '/VmRSS/{print $2/1024 " MiB"}' /proc/$PID/status))" || echo "DAEMON DIED"
 "$R" status --no-color | sed -n '3,7p'
 "$R" guard status --no-color | head -1
 rc=0
+[ -s "$W/fsck-errors" ] && { echo "CONSISTENCY ERRORS WHILE RUNNING (fsck right after a concurrent GC):"; head -12 "$W/fsck-errors"; rc=1; }
 "$R" fsck --no-color || rc=1
 # 当前内容与“现在”的历史视图必须一致。
 "$R" tag final > /dev/null

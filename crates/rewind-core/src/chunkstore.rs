@@ -132,6 +132,11 @@ pub struct ChunkStore {
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
     hist: [AtomicU64; 16],
+    /// “回收代数”：每当有块从索引里被拿掉（段清理回收死块、坏块被遗忘）就加一。
+    /// 写入流水线靠它发现“我准备提交的块，在我准备好之后被回收了”（见 [`ChunkStore::removals`]）。
+    removals: AtomicU64,
+    /// 打开时在段中间跳过的损坏区域数（不含崩溃留下的撕裂尾部）。
+    damaged_at_open: AtomicU64,
 }
 
 fn seg_name(seg: u32) -> String {
@@ -163,6 +168,8 @@ impl ChunkStore {
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             hist: Default::default(),
+            removals: AtomicU64::new(0),
+            damaged_at_open: AtomicU64::new(0),
         };
         let objects = store.backend.list()?;
         let lens: HashMap<&str, u64> = objects.iter().map(|(n, l)| (n.as_str(), *l)).collect();
@@ -297,7 +304,11 @@ impl ChunkStore {
                     entries.push(e);
                 }
                 None => match self.resync(&name, pos + 1, file_len)? {
-                    Some(next) => pos = next,
+                    Some(next) => {
+                        // 坏的这一段后面还有完好的记录：这是段中间的损坏，不是撕裂的尾部。
+                        self.damaged_at_open.fetch_add(1, Ordering::Relaxed);
+                        pos = next;
+                    }
                     None => break,
                 },
             }
@@ -340,6 +351,21 @@ impl ChunkStore {
             base += usable as u64;
         }
         Ok(None)
+    }
+
+    /// 回收代数：自仓库打开以来，“有块从索引里被拿掉”这件事发生过多少次。
+    ///
+    /// 去重的判断（“这个块仓库里已经有了，不用再写”）与使用这个判断的提交之间隔着一段不持锁的时间。
+    /// 如果这段时间里做了一次垃圾回收，那个块可能已经没了 —— 它当时只被将要裁掉的历史引用，
+    /// 或者干脆是这次写入自己刚写下、还没有任何版本引用的新块。提交方在准备之前记下代数，
+    /// 提交时发现代数变了，就逐个确认要引用的块都还在。
+    pub fn removals(&self) -> u64 {
+        self.removals.load(Ordering::Acquire)
+    }
+
+    /// 打开时在段中间跳过了多少处损坏（0 = 没有；撕裂的尾部不算）。
+    pub fn damaged_at_open(&self) -> u64 {
+        self.damaged_at_open.load(Ordering::Relaxed)
     }
 
     pub fn contains(&self, hash: &Hash) -> bool {
@@ -483,6 +509,7 @@ impl ChunkStore {
     fn forget(&self, hash: &Hash, loc: &Loc) {
         let mut shard = self.index[shard_of(hash)].write().unwrap();
         if shard.get(hash).is_some_and(|l| l.seg == loc.seg && l.off == loc.off) {
+            self.removals.fetch_add(1, Ordering::AcqRel);
             shard.remove(hash);
             self.chunks.fetch_sub(1, Ordering::Relaxed);
             self.unique_bytes.fetch_sub(loc.raw_len as u64, Ordering::Relaxed);
@@ -638,6 +665,8 @@ impl ChunkStore {
             } else {
                 stats.segments_removed += 1;
             }
+            // 接下来有块要离开索引：先让代数前进，任何在此之前做过去重判断的提交都会因此复查。
+            self.removals.fetch_add(1, Ordering::AcqRel);
             for (hash, loc) in &dead {
                 if self.index[shard_of(hash)].write().unwrap().remove(hash).is_some() {
                     self.chunks.fetch_sub(1, Ordering::Relaxed);
