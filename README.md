@@ -119,6 +119,9 @@ rewind status                                   # 容量、去重率、压缩率
 rewind umount ~/work
 ```
 
+展示网页里的内核是同一份代码编译成的 WebAssembly：`bash scripts/build-wasm.sh`
+（即 `cargo build -p rewind-wasm --target wasm32-unknown-unknown --profile wasm`，产物约 0.7 MiB、0 个导入），然后在 `web/` 下 `npm run build` 得到单文件的 `web/dist/index.html`。
+
 不想装 Rust 也可以：`bash scripts/release.sh` 会构建一个静态链接（musl）的 `rewind`，约 2.4 MB，拷到任何装有 fuse3 的 x86-64 Linux 上就能运行。
 
 常用命令（`rewind help` 有完整清单，时刻可以写成 `5m`、`@1042`、`16:30`、`2026-12-01T16:00:00` 或标签名）：

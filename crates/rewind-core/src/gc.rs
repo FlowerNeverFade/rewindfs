@@ -348,6 +348,8 @@ impl Fs {
         let horizon = horizon.min(self.st.head);
         let mut res = GcResult { horizon_seq: horizon, dry_run, ..Default::default() };
         if horizon <= self.st.horizon {
+            // 边界没有前进：没有新的历史可裁。注意这也意味着，上一次回收如果在“写完检查点、还没清理数据块”时中断，
+            // 留下的死块要等下一次边界更靠后的回收才收得走（正常使用中边界总在前进）。
             res.horizon_seq = self.st.horizon;
             return Ok(res);
         }

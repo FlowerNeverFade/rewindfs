@@ -1,8 +1,12 @@
 # RewindFS 测试与评测
 
 > 本目录是整个作品**唯一的数字来源**：文档、PPT、网页、视频里出现的每一个性能 / 空间 / 检测效果数字，
-> 都来自 `results/summary.json`（及同目录的明细）。评测由独立于内核作者的“测试与评测”会话完成，
-> 同时承担内核的独立测试（质量保证）职责。结论与分析见 [`REPORT.md`](REPORT.md)。
+> 都来自 `results/summary.json`（及同目录的明细）。结论与分析见 [`REPORT.md`](REPORT.md)（由脚本从 summary.json 生成）。
+>
+> 分工说明：评测工具（`rwbench`）、测试方法、性能 / 正确性 / 崩溃 / 真实负载的编排脚本由独立于内核作者的
+> “测试与评测”环节设计并跑出第一轮结果，期间发现了 REPORT 第 7 节里的缺陷 #1–#4；之后的工作
+> （Guardian、时间旅行、空间实测的编排，缺陷 #5 的定位，最终版本上的全部重跑、汇总与出图）由内核作者接手完成。
+> 被测版本与每一节数据对应的内核版本记录在 `summary.json` 的 `rewind_version` / `section_versions` 里。
 
 ```
 bench/
@@ -31,7 +35,7 @@ crates/rewind-bench/     评测工具集（Rust，二进制名 rwbench）
 | `difftest` | **差分测试器**：同一随机操作序列同时作用于被测挂载点与 tmpfs 参考目录，逐步比较；并检验历史视图与 restore |
 | `undotest` | “只撤销一个进程”的性质测试（三个真实子进程） |
 | `crashload` / `crashcheck` | 崩溃一致性：带确认日志的写入负载 / 重启后的校验 |
-| `overwrite` | Guardian 评测用的合成负载：把测试目录里的文件逐个覆写成随机字节（只此一项功能） |
+| `overwrite` | Guardian 评测用的合成负载：把测试目录里的文件逐个覆写成随机字节（只此一项功能；可选原地 / 先清空 / 内存映射 / 写新删旧、比例、位置、速率、进程数） |
 | `micro` / `chunks` | 基于内核库的微基准 / 分块与去重的离线分析（`--features core`） |
 | `mkversions` | 合成语料：一个大文件的若干“编辑后版本” |
 | `api` | 调用 RewindFS 守护进程的 JSON API |
@@ -127,10 +131,21 @@ ssh bench-host 'cd /dev/shm/rewindfs-oscourse/eval/src && source bench/env.sh &&
     python3 bench/harness/perf.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 5 --fresh && \
     python3 bench/harness/perf.py --targets ext4-nvme,passthru-nvme,rewind-nvme --reps 5'
 
-# 2) 取回、汇总、出图（本机）
+# 1') 其余各类评测（同样每类一条命令）
+#   python3 bench/harness/correctness.py --seeds 12 --ops 2000 --undo-seeds 20 --fresh     差分测试 + 按进程撤销
+#   python3 bench/harness/crash.py --rounds 40 --gc-prob 0.5 --fresh                       kill -9 / 掉电（一半回合并发回收）
+#   python3 bench/harness/coretest.py --seeds 24 --ops 6000 --crash-rounds 200 --undo-rounds 40 --dir-seeds 6
+#   python3 bench/harness/guardian.py --only detect,benign,cost --reps 5 --fresh           Guardian 检出 / 误报 / 代价
+#   python3 bench/harness/timetravel.py --sizes 1000,10000,100000 --reps 3 --fresh         时间旅行与资源
+#   python3 bench/harness/space_offline.py && python3 bench/harness/space.py --fresh       空间（离线 + 挂载实测）
+#   python3 bench/harness/realworld.py --targets tmpfs,passthru-tmpfs,rewind-tmpfs --reps 3 --fresh
+#   bash bench/demos/make.sh $REWIND <工作目录> $EVAL/results/demos                         四段终端演示
+
+# 2) 取回、汇总、出图、生成报告（本机）
 bash bench/fetch.sh
 python bench/analysis/summarize.py
 python bench/analysis/plots.py
+python bench/analysis/report.py
 
 # 3) 结束后清理服务器（卸载挂载点、结束进程、删除目录）
 ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
@@ -145,7 +160,8 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 ```jsonc
 {
   "schema": "rewindfs-bench-summary/1",
-  "status": "phase1-controls-only" | "complete",   // 不是 complete 时请勿引用其中的数字
+  "status": "phase1-controls-only" | "partial" | "complete",   // 不是 complete 时请勿引用其中的数字
+  "section_versions": { "perf": "…", "correctness": "…", … },  // 每一节的数据出自哪个内核版本；全部相同才会是 complete
   "status_note": "…",
   "generated_at": "2026-12-01T20:00:00+0800",
   "rewind_version": "…",                 // 服务器 stable/VERSION 的内容：这些数字对应的内核版本
@@ -171,8 +187,20 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
     { "group", "labels", "unit", "native", "passthru", "rewind",
       "passthru_over_native", "rewind_over_native", "rewind_over_passthru" }
   ]
-  // 以下各节随对应评测完成而出现（阶段二、三），字段见各节内的 "_doc"：
-  // "micro", "space", "correctness", "crash", "timetravel", "guardian", "resources", "headline"
+  // 性能之外的各节（由 analysis/sections.py 生成；每节的 "_doc" 说明字段含义与口径，"_version" 是数据对应的内核版本）：
+  "correctness": { "difftest": {…, "variants": {…}}, "undotest": {"disjoint": {…}, "overlap": {…}}, "fsck_after": {…} },
+  "coretest":    { "seeds", "diff_operations", "power_loss_points", "power_loss_ok", "undo_rounds", … },   // 内核库层面的测试战役
+  "crash":       { "total": {…}, "by_mode": {"kill": {…}, "kill+gc": {…}, "powerloss": {…}, "powerloss+gc": {…}} },
+  "realworld":   { "workloads": {<负载>: {<对象>: {…}}}, "ratios": {<负载>: {native_secs, passthru_secs, rewind_secs, …}}, "all_checks_pass", "crosscheck_consistent" },
+  "space":       { "offline": {<语料>: {"methods": {<方法>: {logical_bytes, unique_bytes, stored_bytes, dedup_ratio, compression_ratio, overall_ratio}}}},
+                   "live":    {<语料>: {"final": {…}, "growth": [{version, …}], "vs_offline_fastcdc": {…}}} },
+  "timetravel":  { "sizes": {"1000": {build, tag_ms, walk, restore_all, undo, diff, restore_one_ms, after_rounds, remount}, "10000": {…}, "100000": {…}} },
+  "resources":   { "by_files": [{files, daemon_rss_mb_after_build, journal_bytes_after_build, …}], "rss_bytes_per_file" },
+  "guardian":    { "detect": {"forms": [{form, what, trials, detected, files_overwritten_before_denial, ms_to_denial, alert_scope, files_lost_after_recovery}], …},
+                   "benign": {"workloads": [{workload, what, ops, false_alarm, mass_delete_hints}], "false_alarms": […]},
+                   "cost":   {"seqwrite_mib_per_sec": {off, freeze, freeze_over_off}, …} },
+  "micro":       { "rows": […] },         // 内核库的单线程微基准
+  "headline":    { <键>: {"value", "unit", "source"} }   // 给幻灯片 / 视频用的少数几个数，每个带出处
 }
 ```
 
@@ -198,7 +226,13 @@ ssh bench-host 'bash /dev/shm/rewindfs-oscourse/eval/src/bench/cleanup.sh --all'
 | `perf-scale-tmpfs` / `perf-scale-nvme` | 并发伸缩（1 → 32 线程） |
 | `perf-overview-tmpfs` / `perf-overview-nvme` | 开销分解：FUSE 机制 vs RewindFS 自己的工作 |
 
-（阶段二、三完成后在此补全：微基准、空间效率、时间旅行、Guardian、资源开销等图。）
+| `realworld-overview` | 真实工具负载：相对原生的耗时倍数 |
+| `space-methods` | 同一批数据的多个版本要存多少：FastCDC 对比定长分块与文件级去重 |
+| `space-growth` | 挂载后实测：一版接一版写进去，逻辑大小与实际占用 |
+| `timetravel-scale` | restore / undo / diff / 打标签的耗时随文件数的变化 |
+| `resources-scale` | 守护进程内存、日志大小、崩溃后挂载耗时随文件数的变化 |
+| `guardian-detect` | 13 种批量覆写形态各在几个文件之后被拦住 |
+| `guardian-benign` | 12 种良性负载是否被误报 |
 
 ## 8. 终端演示录制
 

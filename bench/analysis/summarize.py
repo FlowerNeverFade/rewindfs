@@ -189,6 +189,15 @@ def main():
     if res:
         extra["resources"] = res
     perf_version = ((machine or {}).get("rewind_version_file") or "").splitlines()[0] if machine else None
+    if machine is None:
+        # 没有性能数据时，机器信息取自任意一份原始记录的 _meta
+        for name in ("correctness", "guardian", "timetravel", "crash", "space"):
+            for r in sections.load(raw, name):
+                if r.get("test") == "_meta" and r.get("machine"):
+                    machine = r["machine"]
+                    break
+            if machine:
+                break
     versions = {"perf": perf_version if has_rewind else None, **{k: v.get("_version") for k, v in extra.items() if isinstance(v, dict) and "_version" in v}}
     distinct = sorted({v for v in versions.values() if v})
     required = ("correctness", "crash", "realworld", "space", "timetravel", "guardian")
