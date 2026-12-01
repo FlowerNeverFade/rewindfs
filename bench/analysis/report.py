@@ -296,6 +296,7 @@ def build(s, results_dir):
                  ("stat", "perf.meta", dict(op="stat", config="empty")),
                  ("rename", "perf.meta", dict(op="rename", config="empty")),
                  ("unlink", "perf.meta", dict(op="unlink", config="empty"))]
+        faster_than_control = []          # “其中 RewindFS 自己”小于 1 的行：RewindFS 比透传对照组快
         for backend, title in (("tmpfs", "内存盘组（tmpfs）"), ("nvme", "磁盘组（NVMe 上的 ext4）")):
             rows = []
             for name, group, lab in picks:
@@ -310,10 +311,16 @@ def build(s, results_dir):
                     continue
                 nat, pas, rew = q["native"], q.get("passthru"), q["rewind"]
                 rows.append([name, f"{n(nat)}", f"{n(pas)}" if pas else "–", f"{n(rew)}", q["unit"], x(nat / pas) if pas else "–", x(nat / rew), x(pas / rew) if pas else "–"])
+                if pas and pas / rew < 0.95:
+                    faster_than_control.append(f"{'内存盘组' if backend == 'tmpfs' else '磁盘组'}的“{name}”（{x(pas / rew)}）")
             if rows:
                 r.p(f"### {title}", table(["操作", "原生", "FUSE 透传", "RewindFS", "单位", "透传慢了", "RewindFS 慢了", "其中 RewindFS 自己"], rows))
         r.p("“透传慢了”“RewindFS 慢了”都是相对原生文件系统的倍数，“其中 RewindFS 自己”是 RewindFS 相对透传的倍数。原生文件系统没有“重新挂载”这一档："
             "“重新挂载后首次读”一行里，原生一栏在内存盘组是页缓存里的读（它的数据本来就在内存里），在磁盘组是把文件逐出页缓存之后的读，两个 FUSE 对象在磁盘组同样逐出了后备文件。")
+        if faster_than_control:
+            r.p("最后一列小于 1 的几项——" + "、".join(faster_than_control) + "——不是测量误差：透传对照组的每个请求最终都要在后备文件系统上再执行一次同样的系统调用"
+                "（打开后备文件；在 ext4 上改名还要记它自己的日志），而 RewindFS 的元数据常驻内存，这些请求只是一次查表，或者一次更新加一条稍后成批落盘的日志。"
+                "所以对照组量的是“FUSE 往返 + 一次后备文件系统调用”，并不是 FUSE 文件系统的速度上限；这几项也不说明 RewindFS “没有代价”，它的代价在数据路径和提交上。")
         sync = r.ratio("perf.rand", op="randwrite", fsync="each", backend="tmpfs") or {}
         sync_ms = f"约 {1000 / sync['rewind']:.1f} 毫秒" if sync.get("rewind") else "不到一毫秒到一毫秒"
         miss = r.ratio("perf.rand", op="randread", cache="miss", backend="tmpfs") or {}
