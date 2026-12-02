@@ -258,7 +258,7 @@ def build(s, results_dir):
         f"Linux {m.get('kernel', '?')}；多人共用、没有 root。内存组的存储在 tmpfs 上，磁盘组在 NVMe 上的 ext4 里。")
 
     # ── 结论 ──
-    r.p("## 0. 结论先行")
+    r.p("## 0. 主要结论")
     bullets = conclusions(s)
     r.p("\n".join(f"- {b}" for b in bullets))
     r.p("不利的结果同样写在各节里，并在第 8 节集中列出。")
