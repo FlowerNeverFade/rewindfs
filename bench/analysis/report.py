@@ -227,17 +227,32 @@ def conclusions(s):
     return bullets
 
 
+# 测试记录里写的是仓库公开之前的提交号：公开前改写过一次历史（只去掉了几处运行环境信息），提交号全部变了。
+# 各里程碑都打了标签，对照表在 docs/CHANGELOG.md 末尾“提交号对照”一节。
+RECORDED_TAGS = {"5679424": "m2.5", "9a3ce34": "m2.4", "0e3c27f": "m2.3", "e62e335": "m2.2", "613b0a7": "m2.1"}
+
+
+def recorded_tag(ver_line):
+    for word in ver_line.split():
+        if word in RECORDED_TAGS:
+            return RECORDED_TAGS[word]
+    return None
+
+
 def build(s, results_dir):
     r = R(s, results_dir)
     m = s.get("machine") or {}
     ver = (s.get("rewind_version") or "").splitlines()[0] if s.get("rewind_version") else "?"
+    tag = recorded_tag(ver)
+    tag_note = (f"（即仓库标签 `{tag}`；记录里的提交号是仓库公开之前的编号，对照见 "
+                f"[`docs/CHANGELOG.md`](../docs/CHANGELOG.md#提交号对照)）") if tag else ""
     hl = {k: v["value"] for k, v in (s.get("headline") or {}).items() if isinstance(v, dict)}
     cor, core, crash = s.get("correctness") or {}, s.get("coretest") or {}, s.get("crash") or {}
     rw, sp, tt, g, res = s.get("realworld") or {}, s.get("space") or {}, s.get("timetravel") or {}, s.get("guardian") or {}, s.get("resources") or {}
 
     r.p("# RewindFS 测试与评测报告",
         f"本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（{s.get('generated_at', '?')}），"
-        f"其中的数字没有一个是手抄的。被测版本：**{ver}**。数据状态：`{s.get('status')}`"
+        f"其中的数字没有一个是手抄的。被测版本：**{ver}**{tag_note}。数据状态：`{s.get('status')}`"
         + (f"（{s.get('status_note')}）" if s.get("status_note") else "") + "。方法学、机器与复现步骤见 [`README.md`](README.md)。",
         f"机器：{m.get('sockets', '?')} × {m.get('cpu_model', '?')}（{m.get('threads', '?')} 个逻辑核）、{m.get('mem_total_gb', '?')} GB 内存、"
         f"Linux {m.get('kernel', '?')}；多人共用、没有 root。内存组的存储在 tmpfs 上，磁盘组在 NVMe 上的 ext4 里。")
@@ -744,9 +759,12 @@ def main():
         if s.get("status") != "complete" and not args.force:
             print(f"README not touched: summary status is {s.get('status')!r} (use --force to override)")
             return
-        ver = (s.get("rewind_version") or "?").splitlines()[0].split()
+        ver_line = (s.get("rewind_version") or "?").splitlines()[0]
+        ver = ver_line.split()
+        tag = recorded_tag(ver_line)
+        which = f"仓库标签 `{tag}`" if tag else " ".join(ver[3:5])
         block = ["<!-- BENCH:START -->", "## 评测结果摘要", "",
-                 f"被测版本 **{ver[0]}**（{' '.join(ver[3:5])}）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；"
+                 f"被测版本 **{ver[0]}**（{which}）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；"
                  "原始记录在 [`bench/results/`](bench/results)，每个数字都可以用 `bench/` 下的脚本重新得到。", ""]
         block += [f"- {b}".replace("详见第 3 节", "详见评测报告第 3 节") for b in conclusions(s)]
         block += ["", "![开销分解：FUSE 机制与 RewindFS 自己的工作各占多少](bench/figures/perf-overview-tmpfs.light.png)", "",

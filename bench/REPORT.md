@@ -1,6 +1,6 @@
 # RewindFS 测试与评测报告
 
-本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（2026-12-02T07:13:58+0800），其中的数字没有一个是手抄的。被测版本：**M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35**。数据状态：`complete`。方法学、机器与复现步骤见 [`README.md`](README.md)。
+本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（2026-12-02T07:13:58+0800），其中的数字没有一个是手抄的。被测版本：**M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35**（即仓库标签 `m2.5`；记录里的提交号是仓库公开之前的编号，对照见 [`docs/CHANGELOG.md`](../docs/CHANGELOG.md#提交号对照)）。数据状态：`complete`。方法学、机器与复现步骤见 [`README.md`](README.md)。
 
 机器：2 × Intel(R) Xeon(R) Platinum 8352Y CPU @ 2.20GHz（128 个逻辑核）、1007 GB 内存、Linux 6.8.0-111-generic；多人共用、没有 root。内存组的存储在 tmpfs 上，磁盘组在 NVMe 上的 ext4 里。
 

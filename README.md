@@ -107,6 +107,7 @@ $ rewind guard rollback 2
 需要 Linux（内核带 FUSE）、`fusermount3`（Debian / Ubuntu：`apt install fuse3`）和 Rust 1.85+。不需要 root，也不需要 libfuse 开发包。
 
 ```bash
+git clone https://github.com/FlowerNeverFade/rewindfs && cd rewindfs
 cargo build --release -p rewind-fuse            # 产物：target/release/rewind
 
 mkdir -p ~/rewind-store ~/work
@@ -179,7 +180,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 <!-- BENCH:START -->
 ## 评测结果摘要
 
-被测版本 **M2.5**（git 5679424）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；原始记录在 [`bench/results/`](bench/results)，每个数字都可以用 `bench/` 下的脚本重新得到。
+被测版本 **M2.5**（仓库标签 `m2.5`）。方法、数据表、图表、发现并修复的缺陷，以及**不利的结果与局限**，见 [`bench/REPORT.md`](bench/REPORT.md)；原始记录在 [`bench/results/`](bench/results)，每个数字都可以用 `bench/` 下的脚本重新得到。
 
 - **正确性**：经过真实 FUSE 挂载的差分测试 21 次运行、42,000 步随机操作，逐步比较系统调用结果与整棵目录树，差异 0 处；6,300 次历史视图抽查失败 0 次；273 次恢复失败 0 次。
 - **崩溃一致性**：内核库层面 4,800 个随机掉电点，违反“恢复结果是已提交历史的前缀、已确认的数据不丢”的 0 个；挂载之后 80 轮 kill -9 / 掉电（约一半的回合同时在做垃圾回收），违规文件 0 个。
@@ -216,6 +217,19 @@ docs/                  设计规格、品牌规范、演示记录
 assets/                品牌资产与原理图
 scripts/               三个场景的可复现演示、冒烟测试、真实负载、压力测试、性能探针、一键检查
 ```
+
+## 小组与分工
+
+《操作系统》课程小组作业，小组 6 人：
+
+| 成员 | 角色 | 负责的工作 |
+|---|---|---|
+| 屈浩龙 | 组长 · 项目统筹 | 选题与需求分析；技术路线与里程碑计划；组织设计讨论、整理讨论记录；各交付物的交叉核对与提交 |
+| **杨皓云** | **技术负责人 · 核心开发** | 总体架构与设计规格；`rewind-core` 内核；`rewind-fuse` 适配层与 `rewind` 命令行；测试与评测体系、缺陷定位与性能优化；WebAssembly 内核 |
+| 向宸德 | 展示网页 | 交互展示网页的设计与前端实现，对接浏览器里的 WebAssembly 内核 |
+| 李殊涵 | 说明文档 | 说明文档的撰写与统稿、原理图绘制、参考文献整理 |
+| 申雨雪 | 讲解 PPT · 主讲 | 讲解 PPT 与讲稿、课堂讲解与答辩主讲 |
+| 闻静涵 | 宣传视频 · 视觉设计 | 宣传视频与预告片、品牌视觉、海报与命令速查卡 |
 
 ## 相关工作与致谢
 
