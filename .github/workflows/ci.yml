@@ -4,10 +4,11 @@ on: [push, pull_request]
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PKGS: -p rewind-core -p rewind-fuse -p rewind-wasm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install FUSE
         run: sudo apt-get update && sudo apt-get install -y fuse3
       - uses: dtolnay/rust-toolchain@stable
@@ -27,4 +28,5 @@ jobs:
       - name: Build the WebAssembly kernel
         run: cargo build -p rewind-wasm --target wasm32-unknown-unknown --profile wasm
       - name: Smoke test on a real FUSE mount
-        run: bash scripts/smoke.sh target/release/rewind /tmp/rewindfs-smoke
+        timeout-minutes: 10
+        run: bash scripts/smoke.sh "$PWD/target/release/rewind" /tmp/rewindfs-smoke

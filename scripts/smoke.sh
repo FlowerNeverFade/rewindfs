@@ -2,7 +2,8 @@
 # 真实挂载上的冒烟测试：挂载 → 基本读写 → 时间旅行 → 恢复 → 按进程撤销 → 卸载 → 重新挂载。
 # 用法：scripts/smoke.sh <rewind 可执行文件> <工作目录>
 set -u
-REWIND="$1"; W="$2"
+# 两个参数都转成绝对路径：脚本随后会进入挂载点，相对路径在那里就失效了。
+REWIND="$(readlink -f "$1")"; W="$(readlink -m "$2")"
 S="$W/store"; M="$W/mnt"
 pass=0; fail=0
 ok()   { pass=$((pass+1)); printf '  \033[32mok\033[0m   %s\n' "$1"; }
@@ -103,7 +104,8 @@ echo "base" > inter.txt
   seq 1 2000 > inter.txt
   until grep -q "human line" inter.txt; do sleep 0.05; done
   echo "session tail" >> inter.txt' 2>/dev/null &
-until [ "$(wc -l < inter.txt)" -ge 2000 ]; do sleep 0.05; done
+# 最多等 30 秒：会话如果没能启动，这里也不会一直等下去（后面的检查会如实失败）。
+for _ in $(seq 1 600); do [ "$(wc -l < inter.txt)" -ge 2000 ] && break; sleep 0.05; done
 echo "human line" >> inter.txt
 wait
 UNDO_OUT=$("$REWIND" undo --actor interleave --no-color)
