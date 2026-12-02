@@ -127,7 +127,7 @@ def rewind_umount(mnt, proc, timeout=600):
 
     `rewind umount` 会等 /proc/<pid> 消失才返回；而守护进程是本脚本的子进程，退出后在被 wait() 回收之前
     是僵尸进程，/proc/<pid> 仍然存在。所以要有一个线程同时在 wait()，否则它会白等满 60 秒
-    （已作为一个小问题报给内核作者）。
+    （这是缺陷 #4，M2.3 已修复；这里的写法对修复前后的版本都适用）。
     """
     import threading
     reaper = None

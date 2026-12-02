@@ -175,7 +175,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 | 故障注入 | 模拟任意一次写入途中掉电（未 fsync 的数据可能只落下一部分，文件之间没有先后保证），在 240 个随机掉电点上验证：恢复结果是已提交历史的前缀、已 fsync 的数据不丢、历史完好、恢复后可继续使用。 |
 | 并发压力 | 十几个进程同时随机读写、改名、删除，同时不停地做恢复、打标签和垃圾回收；每次回收之后立刻做一致性检查。 |
 | 真实挂载 | 基本操作、三个核心场景、Guardian 在四种启动方式下（单个作业、每个文件一个进程的脚本、在交互式 shell 里敲的循环、每个文件一个脱离了进程树的后台进程）都能熔断并回滚、卸载后离线 fsck 与重新挂载；git、sqlite、cargo、一万个文件的源码树、并发写。 |
-| 独立评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
+| 黑盒评测 | [`crates/rewind-bench`](crates/rewind-bench) 与 [`bench/`](bench)：与 tmpfs 的差分测试、崩溃测试、性能与空间评测，方法与结果见 [`bench/README.md`](bench/README.md)。 |
 
 <!-- BENCH:START -->
 ## 评测结果摘要
