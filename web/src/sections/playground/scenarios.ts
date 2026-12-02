@@ -333,9 +333,9 @@ const agent: Scenario<AgentVars> = {
       },
     },
     {
-      title: '谁干的，一目了然',
+      title: '谁做了什么',
       body: (v) =>
-        `每个操作都记着是哪个进程做的，子进程归在父进程名下。在操作流里筛出 Agent 这棵进程树：${v.ops} 个操作，一个不落。`,
+        `每个操作都记着是哪个进程做的，子进程归在父进程名下。在操作流里筛出 Agent 这棵进程树的操作：共 ${v.ops} 个。`,
       spot: ['ops', 'term'],
       run: async (c) => {
         const root = (c.vars as AgentVars & { _agent: number })._agent;

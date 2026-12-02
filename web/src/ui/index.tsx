@@ -6,7 +6,7 @@ import { isLoginSession, kindClass, KIND_LABEL, loginLabel } from '../lib/format
 
 import { Ic } from './icons';
 
-export { Ic, LogoMark, Wordmark } from './icons';
+export { GitHubMark, Ic, LogoMark, Wordmark } from './icons';
 export type { IconName } from './icons';
 
 const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');

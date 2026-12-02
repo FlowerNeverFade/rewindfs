@@ -105,7 +105,8 @@ export function Evidence() {
     ['系统', env.os],
     ['内核', env.kernel],
     ['原生文件系统', env.native_fs],
-    ['RewindFS', env.rewindfs],
+    // 记录里的提交号在公开仓库里查不到（仓库改写过历史），后面写上对应的标签
+    ['RewindFS', env.rewindfs && env.rewindfs_tag ? `${env.rewindfs}（仓库标签 ${env.rewindfs_tag}）` : env.rewindfs],
   ];
   const sysLegend = r.systems.map((s) => ({ label: s.label, color: sysColor(s.id, focus, baseline) }));
 
@@ -705,7 +706,6 @@ export function Evidence() {
                 为“每次保存都留一个版本”多做的事。两段画在对数轴上，长短不能直接相加比较，所以右边另有一栏：每次操作多花的时间里，FUSE 机制占多少。
                 {!tpPh && tpWorst && (
                   <>
-                    {' '}
                     在透传之上，RewindFS 自己最吃亏的是“{tpWorst.label}”：比透传慢 {fmtTimes(tpWorst.own)}，比原生慢 {fmtTimes(tpWorst.total)}
                     {tpWorst.id === 'rand_write_sync' ? '——每一次 fsync 都是一次完整的提交，这是“每次保存都是一个可以回去的版本”的直接代价。' : '。'}
                   </>
@@ -801,7 +801,7 @@ export function Evidence() {
             sub={
               <>
                 条长是相对原生的倍数（原生 = 1×），条端写实测的墙上时间：越短越好。紫条与灰条之间是 FUSE 机制的代价，橙条比紫条多出来的才是 RewindFS 自己的。
-                {!wlPh && wlPassMin && wlPassMin.v < 1 && ` “${wlPassMin.row.label}”上橙条比紫条还短一点：对照组的每个请求都要在后备文件系统上再做一次真正的系统调用，RewindFS 的元数据在内存里——不是它“比 FUSE 快”。`}
+                {!wlPh && wlPassMin && wlPassMin.v < 1 && `“${wlPassMin.row.label}”上橙条比紫条还短一点：对照组的每个请求都要在后备文件系统上再做一次真正的系统调用，RewindFS 的元数据在内存里——不是它“比 FUSE 快”。`}
               </>
             }
             legend={sysLegend}
@@ -863,11 +863,10 @@ export function Evidence() {
               }
               sub={
                 <>
-                  同样的代码，跑在多高的频率上。服务器按负载调频{th && th.governors.length ? `（${th.governors.join('、')}）` : ''}：FUSE
+                  服务器按负载调频{th && th.governors.length ? `（${th.governors.join('、')}）` : ''}：FUSE
                   请求被轮流派给守护进程的各个线程，每个线程都不够忙，所在的核心就一直停在低频。守护进程给自己的线程加上调度提示（uclamp.min）之后，核心才升到高频。
                   {!thPh && thUnsolved && th && (
                     <>
-                      {' '}
                       没有解决的部分：提示开着时，{thUnsolved.best.workers} 个线程的单路顺序读（{fmtNum(thUnsolved.best.value)} {thRead1?.unit}）仍然快于默认的 {th.workers_default} 个线程（{fmtNum(thUnsolved.dflt)}{' '}
                       {thRead1?.unit}）——线程数是并发与单路之间的取舍，提示只是缓解。
                     </>

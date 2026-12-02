@@ -2,8 +2,9 @@ import './nav.css';
 import { useEffect, useState } from 'preact/hooks';
 import { dashboard, sessionSig } from '../../core/boot';
 import { wasmInfo } from '../../drivers';
+import { REPO } from '../../data/project';
 import { fmtBytes } from '../../lib/format';
-import { Wordmark } from '../../ui';
+import { GitHubMark, Wordmark } from '../../ui';
 
 const LINKS: [href: string, label: string][] = [
   ['#problem', '为什么需要它'],
@@ -41,6 +42,11 @@ export function Nav() {
           </a>
         ))}
       </nav>
+      {/* 源码仓库：新窗口打开；页面本身不发请求，点了才访问 */}
+      <a class="nav__gh" href={REPO.url} target="_blank" rel="noreferrer" aria-label="GitHub 上的源码（在新窗口打开）">
+        <GitHubMark size={16} />
+        <span class="nav__gh-text">GitHub</span>
+      </a>
       <DriverBadge />
     </header>
   );

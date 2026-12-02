@@ -223,6 +223,27 @@ export function versionLabel(v) {
   const m = /^(\S+)\s+rewind\s+(\S+)\s+git\s+(\S+)/.exec(line);
   return m ? `${m[1]}（rewind ${m[2]}，git ${m[3]}）` : line || undefined;
 }
+
+/**
+ * 记录里的提交号 → 公开仓库里的标签。仓库在公开之前改写过一次历史，提交号全部变了：
+ * 评测记录写的是改写之前的提交号，在仓库里查不到，对应的里程碑标签见仓库 docs/CHANGELOG.md 末尾的“提交号对照”。
+ * 版本串本身照原样保留（results.json 的 environment.rewindfs 不变），标签另放在 environment.rewindfs_tag，由页面写在版本后面。
+ */
+export const REPO_TAGS = {
+  '3d7ff1a': 'm1',
+  ecb5745: 'm2',
+  '613b0a7': 'm2.1',
+  e62e335: 'm2.2',
+  '0e3c27f': 'm2.3',
+  '9a3ce34': 'm2.4',
+  5679424: 'm2.5',
+};
+
+/** “M2.5  rewind 0.1.0  git 5679424  built …” → “m2.5”；不在对照表里的提交号 → undefined */
+export function repoTag(v) {
+  const m = /\bgit\s+([0-9a-f]{7,40})\b/.exec(firstLine(v));
+  return m ? REPO_TAGS[m[1].slice(0, 7)] : undefined;
+}
 /** “Intel(R) Xeon(R) Platinum 8352Y CPU @ 2.20GHz” → “Intel Xeon Platinum 8352Y” */
 const cpuName = (s) =>
   String(s ?? '')
@@ -283,6 +304,7 @@ export function convert(summary, { final = [], preview = false, provisional = ''
       os: m.os,
       kernel: m.kernel ? `Linux ${m.kernel}` : undefined,
       rewindfs: versionLabel(summary.rewind_version),
+      rewindfs_tag: repoTag(summary.rewind_version),
       notes:
         [
           [m.shared_machine ? '多人共用的机器' : null, m.root === false ? '没有 root 权限' : null].filter(Boolean).join('，'),

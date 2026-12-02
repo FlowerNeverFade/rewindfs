@@ -1,7 +1,8 @@
 // 在真实浏览器（本机 Chrome）里对构建产物做一遍完整的自检。默认检查 dist/index.html（file:// 打开）。
 // 用法：node scripts/verify.mjs [dist/index.html | URL] [--speed 4] [--no-live] [--only a,b]
 // 检查项：
-//   boot     双击打开：内核就绪、七个部分都在、整页滚一遍后控制台零报错、无任何外网请求
+//   boot     双击打开：内核就绪、七个部分都在、整页滚一遍后控制台零报错、无任何外网请求；
+//            终版一处占位都不留；页脚的课程与小组成员、导航栏与页脚的源码链接与 src/data/project.json 一致
 //   evidence “实测证据”：结论句里的数字与 src/data/results.json 一致、没定稿的组只显示“等待数据”、
 //            表格视图可切换、口径用语（不写“全部拦截 / 零误报”）、各宽度下不溢出
 //   notes    页面上不留成行的小字附注：默认状态下页面文字里没有出处、文件路径、构建信息；
@@ -64,7 +65,7 @@ try {
     check('boot', '页面角落标明当前驱动', badge === st.kind, `角标 = ${badge}`);
     check('boot', '无横向溢出', (await overflow(page)) <= 1);
     {
-      // 整页清点占位：全页只允许留下页脚那一处【待填】（小组信息）
+      // 整页清点占位：终版一处都不留（评测数字、调研事实、小组信息都已经填上）
       const marks = await page.evaluate(() => {
         const text = document.body.innerText;
         const count = (re) => (text.match(re) ?? []).length;
@@ -72,13 +73,34 @@ try {
           todo: count(/TODO\s*\(/g),
           sample: count(/示例数据|待测|预发布|待录制/g),
           fill: count(/待填/g),
-          fillInFooter: (document.getElementById('footer')?.innerText.match(/待填/g) ?? []).length,
           flags: [...document.querySelectorAll('.todo-flag')].map((f) => f.textContent.trim()),
         };
       });
       const status = JSON.parse(readFileSync(resolve(here, '../src/data/results.json'), 'utf8')).summary_status;
       if (status === 'complete')
-        check('boot', '终版：全页的占位只剩页脚的【待填】（小组信息）', marks.todo === 0 && marks.sample === 0 && marks.fill === 1 && marks.fillInFooter === 1 && marks.flags.length === 1, JSON.stringify(marks));
+        check('boot', '终版：全页没有任何占位（TODO、示例数据、【待填】都是 0）', marks.todo === 0 && marks.sample === 0 && marks.fill === 0 && marks.flags.length === 0, JSON.stringify(marks));
+    }
+    {
+      // 课程、小组成员与源码仓库：页面上写的就是 src/data/project.json 里的那一份（成员的拼法与 project.ts 相同）
+      const project = JSON.parse(readFileSync(resolve(here, '../src/data/project.json'), 'utf8'));
+      const team = project.team.map((m, i) => `${i ? (project.team[i - 1].role ? '· ' : ' · ') : ''}${m.role ? `${m.name}（${m.role}）` : m.name}`).join('');
+      const got = await page.evaluate((url) => {
+        const footer = document.getElementById('footer');
+        const links = [...document.querySelectorAll('a')]
+          .filter((a) => a.href.replace(/\/$/, '') === url)
+          .map((a) => ({ where: a.closest('#footer') ? 'footer' : a.closest('.nav') ? 'nav' : 'other', target: a.target, rel: a.rel, text: a.innerText.trim(), name: a.getAttribute('aria-label') ?? a.innerText.trim() }));
+        return { footer: (footer?.innerText ?? '').replace(/\s+/g, ' '), links };
+      }, project.repo.url);
+      const affiliation = [project.course, project.school, project.major].join(' · ');
+      check('boot', '页脚写着课程、学院、专业与小组成员（与 project.json 一致，成员一行与其它交付物逐字相同）', got.footer.includes(affiliation) && got.footer.includes(team), `${affiliation}；${team}`);
+      check('boot', '页脚不放指导教师、班级与学号', !/指导教师|班级|学号/.test(got.footer));
+      const where = got.links.map((l) => l.where).sort().join(',');
+      check(
+        'boot',
+        '导航栏与页脚各有一个源码仓库的链接：新窗口打开、不带 referrer，名字里有“GitHub”或仓库地址',
+        where === 'footer,nav' && got.links.every((l) => l.target === '_blank' && /noreferrer/.test(l.rel)) && got.links.some((l) => l.where === 'footer' && l.text.includes(project.repo.label)) && got.links.some((l) => l.where === 'nav' && /GitHub/.test(l.name)),
+        JSON.stringify(got.links),
+      );
     }
     clean('boot', problems);
     await page.close();
@@ -371,7 +393,7 @@ try {
       const cond = await page.evaluate(() => ({ open: document.getElementById('ev-conditions')?.open ?? false, text: document.querySelector('#ev-conditions .more__body')?.textContent ?? '', casts: document.querySelectorAll('#ev-conditions .ev-cond__casts li').length }));
       const recs = await page.evaluate(() => document.querySelectorAll('#evidence .rp-list li').length);
       const env = data.environment ?? {};
-      const wantText = [env.cpu, env.memory, env.os, env.kernel, env.rewindfs, data.source, ...(data.generated_at ? [data.generated_at.slice(0, 10)] : [])].filter(Boolean);
+      const wantText = [env.cpu, env.memory, env.os, env.kernel, env.rewindfs, env.rewindfs_tag ? `（仓库标签 ${env.rewindfs_tag}）` : null, data.source, ...(data.generated_at ? [data.generated_at.slice(0, 10)] : [])].filter(Boolean);
       const lacking = wantText.filter((w) => !cond.text.includes(w));
       check('notes', '实测证据：导语里的链接点开“测试条件与原始数据”，测试机、被测版本、数据文件都在里面', cond.open && lacking.length === 0, lacking.join(' | '));
       check('notes', '实测证据：各段录制的文件名与录制时间也收在这里', recs > 0 && cond.casts === recs && (cond.text.match(/\.cast/g) ?? []).length === recs && /录制于/.test(cond.text), `${cond.casts} 段 / 列表里 ${recs} 段`);

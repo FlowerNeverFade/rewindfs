@@ -11,6 +11,7 @@
     "os": "Ubuntu 22.04.5 LTS",
     "kernel": "Linux 6.8.0-111-generic",
     "rewindfs": "M2.5（rewind 0.1.0，git 5679424）",
+    "rewindfs_tag": "m2.5",
     "notes": "多人共用的机器，没有 root 权限；每个配置重复若干次，取中位数",
     "disk": "SAMSUNG MZQL27T6HBLA-00B7C（ext4）"
   },

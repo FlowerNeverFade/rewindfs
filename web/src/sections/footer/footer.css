@@ -1,11 +1,11 @@
 /* 第 7 部分“页脚”。类名前缀 ft- */
 
 .ft {
-  padding-block: clamp(44px, 4.6vw, 80px) 28px;
+  padding-block: clamp(44px, 4.6vw, 80px) clamp(40px, 4vw, 64px);
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg-1) 55%, var(--bg-0));
   color: var(--text-1);
-  font-size: 13.5px;
+  font-size: var(--fs-sm);
   line-height: 1.75;
 }
 
@@ -48,12 +48,29 @@
 .ft__nowrap {
   white-space: nowrap;
 }
-.ft__members {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  margin-top: 12px;
+/* 小组成员与源码：与技术栈、致谢两栏同样的“名目 + 内容”写法 */
+.ft__about {
+  margin-top: 14px;
+}
+.ft__team {
+  text-wrap: pretty;
+}
+.ft__repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-0);
+}
+.ft__repo svg {
+  flex: none;
+}
+.ft__repo span {
+  text-decoration: underline;
+  text-decoration-color: var(--text-2);
+  text-underline-offset: 3px;
+}
+.ft__repo:hover span {
+  text-decoration-color: var(--text-0);
 }
 
 .ft__list {

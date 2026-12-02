@@ -36,6 +36,25 @@
 .nav__links a:hover {
   color: var(--text-0);
 }
+/* 源码仓库的链接：与导航文字同样的字号和颜色，前面是 GitHub 的标志 */
+.nav__gh {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 2px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+.nav__gh:hover {
+  color: var(--text-0);
+}
+.nav__gh svg {
+  flex: none;
+}
 
 .wordmark {
   display: inline-flex;
@@ -153,12 +172,17 @@
   .drv__short {
     display: inline;
   }
+  /* 手机上只留标志（链接的名字在 aria-label 里） */
+  .nav__gh-text {
+    display: none;
+  }
 }
 @media (max-width: 900px) {
   .nav__links {
     display: none;
   }
-  .drv {
+  /* 导航文字收起之后，GitHub 链接和驱动徽标一起靠右 */
+  .nav__gh {
     margin-left: auto;
   }
 }

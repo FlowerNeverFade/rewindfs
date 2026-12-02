@@ -435,11 +435,13 @@ export interface BenchEnvironment {
   disk?: string;
   os?: string;
   kernel?: string;
-  /** 被测的 RewindFS 版本 / commit */
+  /** 被测的 RewindFS 版本 / commit（评测记录里的原样，提交号是仓库改写历史之前的） */
   rewindfs?: string;
+  /** 那个提交在公开仓库里对应的标签，如 “m2.5”（见 docs/CHANGELOG.md 的“提交号对照”）；页面写在版本后面 */
+  rewindfs_tag?: string;
   /** 原生文件系统是什么，如 “ext4” */
   native_fs?: string;
-  /** 其它需要交代的条件（一句话，显示在环境条下方） */
+  /** 其它需要交代的条件（显示在“测试条件与原始数据”里） */
   notes?: string;
 }
 
@@ -560,6 +562,7 @@ export function normalizeResults(input: unknown): Results {
       os: str(env.os),
       kernel: str(env.kernel),
       rewindfs: str(env.rewindfs),
+      rewindfs_tag: str(env.rewindfs_tag),
       native_fs: str(env.native_fs),
       notes: str(env.notes),
     },

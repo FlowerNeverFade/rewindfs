@@ -1,0 +1,17 @@
+{
+  "course": "《操作系统》课程小组作业",
+  "school": "计算机学院",
+  "major": "计算机科学与技术（卓越）",
+  "team": [
+    { "name": "屈浩龙", "role": "组长" },
+    { "name": "杨皓云", "role": "技术负责人" },
+    { "name": "向宸德" },
+    { "name": "李殊涵" },
+    { "name": "申雨雪", "role": "主讲" },
+    { "name": "闻静涵" }
+  ],
+  "repo": {
+    "url": "https://github.com/FlowerNeverFade/rewindfs",
+    "label": "github.com/FlowerNeverFade/rewindfs"
+  }
+}

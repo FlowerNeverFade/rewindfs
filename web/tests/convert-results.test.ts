@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error —— 这是一个没有类型声明的 Node 脚本
-import { convert, versionLabel } from '../scripts/convert-results.mjs';
+import { convert, repoTag, versionLabel } from '../scripts/convert-results.mjs';
 import { failureTotal, normalizeResults, overhead, spaceRatios, type ComparisonRow } from '../src/data/results';
 
 const VER = 'T9.9  rewind 0.0.0  git abc1234  built 2000-01-01 00:00:00';
@@ -392,6 +392,20 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
     });
     expect(r.environment.notes).toBe('多人共用的机器，没有 root 权限；每个配置重复若干次，取中位数');
     expect(versionLabel('随便一行')).toBe('随便一行');
+    // 夹具里的提交号不在对照表里：不给标签
+    expect(r.environment.rewindfs_tag).toBeUndefined();
+  });
+
+  it('环境：记录里的提交号对应公开仓库的哪个标签；版本串本身照原样保留', () => {
+    expect(repoTag('M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35\nbinary: stable/bin/rewind')).toBe('m2.5');
+    expect(repoTag('M2.4  rewind 0.1.0  git 9a3ce34  built 2026-12-02 01:00:00')).toBe('m2.4');
+    expect(repoTag('M2.5  rewind 0.1.0  git 1234567  built 2026-12-02 03:10:35')).toBeUndefined();
+    expect(repoTag('随便一行')).toBeUndefined();
+    const s = fixture('complete');
+    s.rewind_version = 'M2.5  rewind 0.1.0  git 5679424  built 2026-12-02 03:10:35\nbinary: stable/bin/rewind';
+    const env = normalizeResults(convert(s).results).environment;
+    expect(env.rewindfs).toBe('M2.5（rewind 0.1.0，git 5679424）');
+    expect(env.rewindfs_tag).toBe('m2.5');
   });
 
   it('正确性与崩溃一致性：五项测试，规模、核对次数与各类不一致', () => {

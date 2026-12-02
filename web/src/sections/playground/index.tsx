@@ -172,8 +172,8 @@ export function Playground() {
           <header class="sec__head pg__head">
             <h2 class="sec__title">亲手试试</h2>
             <p class="sec__lead">
-              下面不是录好的动画。{session?.kind === 'wasm' ? '真正的 RewindFS 内核' : '一个完整的文件系统内核'}
-              正在这个页面里运行：终端里的每条命令都会真的写进去，每一次写入都会成为一个可以回去的版本。
+              {session?.kind === 'wasm' ? 'RewindFS 的内核' : '一个完整的文件系统内核'}
+              就在这个页面里运行：终端里的每条命令都会真的写进去，每一次写入都会成为一个可以回去的版本。
             </p>
           </header>
         )}

@@ -245,7 +245,7 @@ try {
     }
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
     await sleep(700);
-    await shot(page, '61-footer.png', '页脚：课程信息、技术栈与致谢（没有构建时间之类的说明小字）');
+    await shot(page, '61-footer.png', '页脚：课程与小组成员、源码仓库、技术栈与致谢（没有构建时间之类的说明小字）；导航栏右侧也有 GitHub 链接');
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await sleep(400);
     await shot(page, '90-full-page.png', '整页长图（1920 宽）', { fullPage: true });
