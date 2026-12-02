@@ -79,22 +79,6 @@
   white-space: nowrap;
 }
 
-.ft__base {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 32px;
-  margin-top: clamp(32px, 3.4vw, 56px);
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
-  color: var(--text-2);
-  font-size: 12.5px;
-}
-.ft__base time {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
 
 @media (max-width: 1180px) {
   .ft__grid {

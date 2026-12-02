@@ -144,7 +144,6 @@ export default defineConfig({
     ? { alias: [{ find: /^\.\/results\.json$/, replacement: resolve(process.env.REWIND_RESULTS).replace(/\\/g, '/') }] }
     : undefined,
   define: {
-    __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
     __FINAL_BUILD__: JSON.stringify(isFinalBuild()),
   },
   build: {

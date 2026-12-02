@@ -2,6 +2,7 @@
  * “发现 → 修复 → 复测”证据带：每个问题一张紧凑的小卡片——同一个复现脚本或同一项测试，
  * 修复之前的版本上量到多少，当前版本上量到多少。不是图：要读的就是两个数和它们各自的版本。
  * 性能类的修复（没有“一个最要紧的数”）列出同一批指标的“之前 → 之后”。
+ * 卡片里没有压在底部的小字：在哪个版本修的，是标题上方的一个标签；两边各自的说明用卡片的正文字号。
  */
 import type { FixItem, FixSide } from '../../../data/results';
 import { fmtNum, fmtRatio } from '../../../lib/format';
@@ -12,7 +13,7 @@ import { fmtFull } from './scale';
 /** 说明文字里的大数加上千分位（“10000 次读” → “10,000 次读”） */
 const pretty = (s: string) => s.replace(/\d{5,}/g, (d) => Number(d).toLocaleString('en-US'));
 
-function Side({ side, kind, fixedIn }: { side: FixSide; kind: 'before' | 'after'; fixedIn?: string }) {
+function Side({ side, kind }: { side: FixSide; kind: 'before' | 'after' }) {
   return (
     <div class="ev-fx__side" data-k={kind}>
       <span class="ev-fx__ver">
@@ -24,8 +25,7 @@ function Side({ side, kind, fixedIn }: { side: FixSide; kind: 'before' | 'after'
         <b class="num">{side.value != null ? fmtNum(side.value) : '—'}</b>
         <span>{side.unit}</span>
       </span>
-      {side.detail && <small>{pretty(side.detail)}</small>}
-      {kind === 'after' && fixedIn && <small class="ev-fx__fixed">修复于 {fixedIn}</small>}
+      {side.detail && <span class="ev-fx__detail">{pretty(side.detail)}</span>}
     </div>
   );
 }
@@ -36,11 +36,24 @@ export function FixesStrip({ items }: { items: FixItem[] }) {
       {items.map((it) => (
         <article class="ev-fx__item" key={it.id} role="listitem">
           <header class="ev-fx__head">
-            {it.tag && <span class="ev-fx__tag num">{it.tag}</span>}
+            {(it.tag || it.fixed_in) && (
+              <span class="ev-fx__tags">
+                {it.tag && <span class="ev-fx__tag num">{it.tag}</span>}
+                {it.fixed_in && <span class="ev-fx__tag ev-fx__tag--fixed num">修复于 {it.fixed_in}</span>}
+              </span>
+            )}
             <b>{it.what}</b>
           </header>
           {it.metrics ? (
             <>
+              <div class="ev-fx__cols">
+                <span>指标</span>
+                <span class="ev-fx__ver">
+                  修复之前{it.before.version && <em class="num">{it.before.version}</em>}
+                  <Ic.ArrowRight size={12} />
+                  当前版本{it.after.version && <em class="num">{it.after.version}</em>}
+                </span>
+              </div>
               <ul class="ev-fx__metrics">
                 {it.metrics.map((m) => (
                   <li key={m.what}>
@@ -52,16 +65,12 @@ export function FixesStrip({ items }: { items: FixItem[] }) {
                   </li>
                 ))}
               </ul>
-              <small class="ev-fx__fixed">
-                {it.before.version ?? '修复之前'} <Ic.ArrowRight size={11} /> {it.after.version ?? '当前版本'}
-                {it.fixed_in && `，修复于 ${it.fixed_in}`}
-              </small>
             </>
           ) : (
             <div class="ev-fx__pair">
               <Side side={it.before} kind="before" />
               <Ic.ArrowRight size={16} />
-              <Side side={it.after} kind="after" fixedIn={it.fixed_in} />
+              <Side side={it.after} kind="after" />
             </div>
           )}
         </article>

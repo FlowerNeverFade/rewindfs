@@ -1,9 +1,11 @@
 /**
  * 相关工作：一张如实的对比表（数据见 src/data/related.ts）。
  * “是 / 部分 / 否”同时用形状和文字表示，不只靠颜色。
+ * 每一行的出处不挂在行尾：左边正文下面有一个默认收起的“资料来源”。
  */
 import './related.css';
 import { RELATED, type Level } from '../../data/related';
+import { Disclosure } from '../../ui';
 
 const LEVEL_TEXT: Record<Level, string> = { yes: '是', partial: '部分', no: '否' };
 
@@ -26,9 +28,20 @@ export function Related() {
         <p>
           让文件系统自己保留历史并不是新想法。这张表列出与 RewindFS 最接近的几项工作，以及它和它们的差别：RewindFS 做的是在用户态把写级版本化、内容寻址去重、按进程审计和异常写入熔断合在一起。
         </p>
-        <p class="rl__fine">
-          三列“是 / 部分 / 否”是我们根据各项目的论文与文档做的归纳，“部分”表示有类似能力但形态不同；每行末尾是出处。
-        </p>
+        <p>表里的“是 / 部分 / 否”是我们读了各项目的论文与文档之后做的归纳；“部分”表示有类似能力，但形态不同。</p>
+        <Disclosure class="rl__more" id="related-sources" summary="资料来源">
+          <p>表里每一行依据的论文或文档。链接只在点击时才会访问。</p>
+          <ul class="rl-srcs">
+            {RELATED.filter((r) => !r.self).map((r) => (
+              <li key={r.id}>
+                {`${r.name}：`}
+                <a href={r.source.url} target="_blank" rel="noreferrer" title={r.source.url}>
+                  {r.source.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
       </div>
       <div class="rl__table">
         <table>
@@ -53,14 +66,7 @@ export function Related() {
                 <Cell v={r.versioning} />
                 <Cell v={r.audit} />
                 <Cell v={r.guard} />
-                <td class="rl-note">
-                  {r.note}
-                  {!r.self && (
-                    <a class="rl-src" href={r.source.url} target="_blank" rel="noreferrer">
-                      {r.source.label}
-                    </a>
-                  )}
-                </td>
+                <td class="rl-note">{r.note}</td>
               </tr>
             ))}
           </tbody>

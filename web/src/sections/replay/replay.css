@@ -108,15 +108,6 @@ button.rp-item:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rp-item__meta {
-  overflow: hidden;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .rp-item__dur {
   flex: none;
   color: var(--text-2);
@@ -512,40 +503,9 @@ button.rp-item:hover {
 }
 
 /* ---------------------------------------------------------------- 图注：这段录制是怎么来的 */
-.rp-cap {
-  margin-top: 14px;
-  color: var(--text-1);
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-  line-height: 1.6;
-  text-wrap: pretty;
-}
 
 /* 各项之间一条竖线。竖线画在每一项的左边，整行往左挪 15px 再把那 15px 裁掉：
  * 折行之后每行第一项的竖线正好被裁掉，行尾也不会悬着一条。 */
-.rp-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 0;
-  margin: 8px 0 0 -15px;
-  clip-path: inset(0 0 0 15px);
-}
-.rp-meta > div {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  padding-inline: 14px;
-  border-left: 1px solid var(--line);
-  white-space: nowrap;
-}
-.rp-meta dt {
-  color: var(--text-2);
-}
-.rp-meta dd {
-  margin: 0;
-  color: var(--text-1);
-  font-variant-numeric: tabular-nums;
-}
 
 /* ---------------------------------------------------------------- 宽屏：列表在左，终端在右 */
 @container rp (min-width: 1180px) {
@@ -570,8 +530,5 @@ button.rp-item:hover {
   .rp-term {
     border-inline: 0;
     border-radius: 0;
-  }
-  .rp-cap {
-    padding-inline: var(--page-pad);
   }
 }

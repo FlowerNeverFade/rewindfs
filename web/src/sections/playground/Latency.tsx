@@ -80,7 +80,7 @@ export function LatencyPane({ session }: { session: Session }) {
     <div class="pg-lat">
       {/* 标题放在表格外面：<caption> 一旦改成 flex 就不再横跨整张表 */}
       <div class="pg-lat__cap">
-        <span>守护进程处理每种 FUSE 请求的耗时</span>
+        <span>守护进程处理每种 FUSE 请求的耗时，自挂载以来累计</span>
         <span class="pg-lat__key" aria-hidden="true">
           <i class="pg-lat__p50" />
           中位数 p50
@@ -89,6 +89,8 @@ export function LatencyPane({ session }: { session: Session }) {
           p99
         </span>
       </div>
+      {/* 这些数是什么：读这张表必需的一句，放在表的上面，用面板的正文字号（不做成面板底部的小字） */}
+      <p class="pg-lat__what">这是处理函数的耗时，不含请求在内核与用户态之间来回的时间，所以不是应用看到的端到端时延——端到端的对比见“实测证据”。</p>
       <table class="pg-lat__table" style={{ '--lat-grid': grid }}>
         <caption class="sr-only">守护进程处理每种 FUSE 请求的耗时：次数、中位数（p50）与 99 分位（p99）</caption>
         <thead>
@@ -130,9 +132,6 @@ export function LatencyPane({ session }: { session: Session }) {
           </tbody>
         )}
       </table>
-      <p class="pg-lat__note">
-        自挂载以来累计。这是守护进程里处理函数的耗时，不含请求在内核与用户态之间来回的时间，所以不是应用看到的端到端时延——端到端的对比见“实测证据”。
-      </p>
     </div>
   );
 }

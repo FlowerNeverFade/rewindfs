@@ -4,6 +4,8 @@
 //   boot     双击打开：内核就绪、七个部分都在、整页滚一遍后控制台零报错、无任何外网请求
 //   evidence “实测证据”：结论句里的数字与 src/data/results.json 一致、没定稿的组只显示“等待数据”、
 //            表格视图可切换、口径用语（不写“全部拦截 / 零误报”）、各宽度下不溢出
+//   notes    页面上不留成行的小字附注：默认状态下页面文字里没有出处、文件路径、构建信息；
+//            “资料来源”“测试条件与原始数据”默认收起，每张图的测法点“怎么测的”才出现，展开后是正文字号
 //   terminal 终端命令逐条执行（含重定向、走进过去、rewind 子命令、Tab 补全、历史）
 //   timeline 键盘拖动游标 →“把一切恢复到这一刻”
 //   slip / agent / ransom  三个一键场景演到底，并核对最终状态
@@ -230,10 +232,6 @@ try {
       ];
       check('evidence', '真实负载：图下写着这一轮里守护进程的常驻内存，数字来自数据', want.every((w) => para.includes(w)), para.slice(0, 110));
       check('evidence', '资源开销：说明里点出了真实负载那一轮结束时的内存', resSub.includes(`${n(m.rewindfs.last_mb)} MiB`), resSub.slice(-64));
-      if (data.resources && !pending.includes('resources') && m.cache_limit_mb != null) {
-        const note = await page.evaluate(() => document.querySelector('#ev-resources .ev-region__note')?.textContent ?? '');
-        check('evidence', '资源开销：图下说明里的块缓存上限与数据一致', note.includes(`块缓存默认上限 ${n(m.cache_limit_mb)} MiB`) && (note.match(/块缓存默认上限/g) ?? []).length === 1, note.slice(-60));
-      }
     }
     if (data.throughput && !pending.includes('throughput')) {
       const rows = data.throughput.backends[0].rows;
@@ -302,6 +300,134 @@ try {
       check('evidence', `${w}×${h}：图表不溢出自己的分区`, spill.length === 0, spill.slice(0, 3).join(' | '));
       await p2.page.close();
     }
+  }
+
+  // ------------------------------------------------------------------ 附注：不留成行的小字，出处与测法按需展开
+  if (want('notes')) {
+    const data = JSON.parse(readFileSync(resolve(here, '../src/data/results.json'), 'utf8'));
+    const pending = Array.isArray(data.pending) ? data.pending : [];
+    const REGIONS = { checks: 'ev-checks', fixes: 'ev-fixes', timetravel: 'ev-timetravel', resources: 'ev-resources', space: 'ev-space', growth: 'ev-growth', guardian: 'ev-guardian', throughput: 'ev-throughput', micro: 'ev-micro', workloads: 'ev-workloads', threads: 'ev-threads' };
+    const { page, problems } = await open(browser, toUrl(target));
+    await ready(page);
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    for (let y = 0; y < height; y += 900) {
+      await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), y);
+      await sleep(120);
+    }
+    const bodySize = await page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
+    const sizeOf = (sel) => page.evaluate((sel) => Math.min(...[...document.querySelectorAll(sel)].map((e) => parseFloat(getComputedStyle(e).fontSize))), sel);
+    const click = async (sel) => {
+      await page.evaluate((sel) => document.querySelector(sel)?.click(), sel);
+      await sleep(150);
+    };
+
+    // 1. 默认状态：页面文字里没有出处、文件路径、版本哈希、构建信息（渲染出来的文字，和去掉脚本样式之后 DOM 里的全部文字，两种取法都查）
+    const PROVENANCE = /来源：|数据来源|出处|依据：|summary\.json|bench\/results|构建于|git [0-9a-f]{7}|\.cast(?![a-z])|录制于|asciicast/g;
+    const textOf = () =>
+      page.evaluate(() => {
+        const clone = document.body.cloneNode(true);
+        clone.querySelectorAll('script, style, template').forEach((e) => e.remove());
+        return { rendered: document.body.innerText, dom: clone.textContent ?? '' };
+      });
+    const base = await textOf();
+    const found = (t) => [...new Set(t.match(PROVENANCE) ?? [])];
+    check('notes', '默认状态：页面文字里没有出处、文件路径与构建信息', found(base.rendered).length === 0 && found(base.dom).length === 0, [...new Set([...found(base.rendered), ...found(base.dom)])].join('、'));
+
+    // 2. 以前放这类小字的元素都不在了
+    const GONE = ['.ev-region__note', '.ev-env', '.rl__fine', '.rl-src', '.ft__base', '.rp-cap', '.rp-meta', '.rp-item__meta', '.pb-facts cite', '.pb-key p', '#footer time', '.rp-fig figcaption'];
+    const left = await page.evaluate((sels) => sels.filter((sel) => document.querySelector(sel)), GONE);
+    check('notes', '图下、卡片底部、页脚的小字附注都不在了', left.length === 0, left.join(', '));
+
+    // 3. 展开块默认收起，内容不在页面里；摘要是正文字号
+    const blocks = await page.evaluate(() =>
+      [...document.querySelectorAll('details.more')].map((d) => ({ id: d.id, open: d.open, body: !!d.querySelector('.more__body'), sum: d.querySelector('summary')?.textContent.trim() ?? '', size: parseFloat(getComputedStyle(d.querySelector('summary')).fontSize) })),
+    );
+    check('notes', '“资料来源”“测试条件与原始数据”默认都收起，摘要是正文字号', blocks.length === 3 && blocks.every((b) => !b.open && !b.body && b.size >= bodySize), blocks.map((b) => `${b.id}「${b.sum}」${b.size}px`).join('，'));
+
+    // 4. “问题”一节：卡片上不带出处，点开“资料来源”才列出来，一条事实一个链接
+    {
+      const facts = await page.evaluate(() => document.querySelectorAll('#problem .pb-facts li').length);
+      await click('#problem-sources summary');
+      const src = await page.evaluate(() => [...document.querySelectorAll('#problem-sources .pb-src a')].map((a) => a.href));
+      check('notes', '问题：点开“资料来源”，每条事实一个出处链接', facts > 0 && src.length === facts && src.every((h) => /^https:\/\//.test(h)), `${src.length} 个链接 / ${facts} 条事实`);
+      check('notes', '问题：展开后的内容是正文字号', (await sizeOf('#problem-sources .more__body p, #problem-sources .more__body li, #problem-sources .more__body dt')) >= bodySize);
+      await click('#problem-sources summary');
+    }
+
+    // 5. 相关工作：行尾不带出处，点开“资料来源”才列出来，一行一个链接
+    {
+      const rows = await page.evaluate(() => document.querySelectorAll('#related tbody tr:not([data-self])').length);
+      await click('#related-sources summary');
+      const src = await page.evaluate(() => [...document.querySelectorAll('#related-sources .rl-srcs a')].map((a) => a.href));
+      check('notes', '相关工作：点开“资料来源”，表里每一行一个出处链接', rows > 0 && src.length === rows && src.every((h) => /^https:\/\//.test(h)), `${src.length} 个链接 / ${rows} 行`);
+      check('notes', '相关工作：展开后的内容是正文字号', (await sizeOf('#related-sources .more__body p, #related-sources .more__body li')) >= bodySize);
+      await click('#related-sources summary');
+    }
+
+    // 6. 实测证据：测试机、被测版本、数据文件、各段录制的出处收在本节末尾；导语里的链接能把它点开
+    {
+      await click('#evidence .ev-lead__link');
+      await sleep(300);
+      const cond = await page.evaluate(() => ({ open: document.getElementById('ev-conditions')?.open ?? false, text: document.querySelector('#ev-conditions .more__body')?.textContent ?? '', casts: document.querySelectorAll('#ev-conditions .ev-cond__casts li').length }));
+      const recs = await page.evaluate(() => document.querySelectorAll('#evidence .rp-list li').length);
+      const env = data.environment ?? {};
+      const wantText = [env.cpu, env.memory, env.os, env.kernel, env.rewindfs, data.source, ...(data.generated_at ? [data.generated_at.slice(0, 10)] : [])].filter(Boolean);
+      const lacking = wantText.filter((w) => !cond.text.includes(w));
+      check('notes', '实测证据：导语里的链接点开“测试条件与原始数据”，测试机、被测版本、数据文件都在里面', cond.open && lacking.length === 0, lacking.join(' | '));
+      check('notes', '实测证据：各段录制的文件名与录制时间也收在这里', recs > 0 && cond.casts === recs && (cond.text.match(/\.cast/g) ?? []).length === recs && /录制于/.test(cond.text), `${cond.casts} 段 / 列表里 ${recs} 段`);
+      check('notes', '实测证据：展开后的内容是正文字号', (await sizeOf('#ev-conditions .more__body p, #ev-conditions .more__body li, #ev-conditions .more__body dd, #ev-conditions .more__body dt')) >= bodySize);
+      await click('#ev-conditions summary');
+      check('notes', '收起之后内容从页面里拿掉', await page.evaluate(() => !document.querySelector('#ev-conditions .more__body') && !document.getElementById('ev-conditions').open));
+    }
+
+    // 7. 每张图：测法不常驻，点“怎么测的”才出现在图的下面，字号与这一块的正文相同；再点一次收起
+    {
+      const withNote = Object.entries(REGIONS).filter(([k]) => typeof data[k]?.note === 'string' && data[k].note && !pending.includes(k));
+      const bad = [];
+      for (const [k, id] of withNote) {
+        const before = await page.evaluate((id) => ({ btn: document.querySelector(`#${id} .ev-how`)?.getAttribute('aria-expanded') ?? null, shown: !!document.querySelector(`#${id} .ev-region__how`) }), id);
+        await click(`#${id} .ev-how`);
+        const open = await page.evaluate((id) => {
+          const how = document.querySelector(`#${id} .ev-region__how`);
+          const sub = document.querySelector(`#${id} .ev-region__sub`);
+          return { btn: document.querySelector(`#${id} .ev-how`)?.getAttribute('aria-expanded') ?? null, text: how?.textContent ?? '', size: how ? parseFloat(getComputedStyle(how).fontSize) : 0, sub: sub ? parseFloat(getComputedStyle(sub).fontSize) : 0, controls: document.querySelector(`#${id} .ev-how`)?.getAttribute('aria-controls') === how?.id };
+        }, id);
+        await click(`#${id} .ev-how`);
+        const after = await page.evaluate((id) => !!document.querySelector(`#${id} .ev-region__how`), id);
+        if (before.btn !== 'false' || before.shown || open.btn !== 'true' || !open.text.includes(data[k].note) || open.size < open.sub || open.size < 14 || !open.controls || after) bad.push(`${k}（${JSON.stringify({ before, size: open.size, sub: open.sub, after })}）`);
+      }
+      check('notes', `每张图的测法点“怎么测的”才出现，字号与正文相同（${withNote.length} 张图）`, withNote.length > 0 && bad.length === 0, bad.join(' | '));
+      const cache = data.workloads?.daemon_memory?.cache_limit_mb;
+      if (data.resources?.note && cache != null) check('notes', '资源开销：“怎么测的”里的块缓存上限与数据一致', data.resources.note.includes(`块缓存默认上限 ${cache} MiB`) && (data.resources.note.match(/块缓存默认上限/g) ?? []).length === 1, data.resources.note.slice(-50));
+    }
+
+    // 8. 读图必需的话在正文里，字号不小于这一块的正文
+    {
+      const body = await page.evaluate(() => {
+        const t = (sel) => document.querySelector(sel)?.textContent ?? '';
+        const sizes = [...document.querySelectorAll('#evidence .ev-gd__why, #evidence .ev-oh__why, #evidence .ev-wl__why, #evidence .ev-ck__name p')].map((e) => parseFloat(getComputedStyle(e).fontSize));
+        return { guardian: t('#ev-guardian .ev-region__sub'), resources: t('#ev-resources .ev-region__sub'), cost: t('#ev-guardian-cost'), compat: t('#ev-workloads-compat'), min: Math.min(...sizes), n: sizes.length, sub: parseFloat(getComputedStyle(document.querySelector('#evidence .ev-region__sub')).fontSize), replay: t('#evidence .rp-lead') };
+      });
+      check('notes', '图下的几段说明与账本里每项测试的说明都是正文字号', body.n > 0 && body.min >= body.sub, `${body.n} 段，最小 ${body.min}px，正文 ${body.sub}px`);
+      if (data.guardian && !pending.includes('guardian')) {
+        check('notes', 'Guardian：两列的含义写在正文里', /拦住之前改写的文件数/.test(body.guardian) && /恢复后丢失/.test(body.guardian), body.guardian.slice(40, 110));
+        if ((data.guardian.cost ?? []).length) {
+          const r = data.guardian.cost.map((c) => c.on_over_off).filter((v) => typeof v === 'number');
+          const pct = (v) => `${v < 1 ? '−' : '+'}${Math.abs((v - 1) * 100).toFixed(1)}%`;
+          check('notes', 'Guardian：开着的代价写在图下的正文里，范围来自数据', body.cost.includes(pct(Math.min(...r))) && body.cost.includes(pct(Math.max(...r))), body.cost.slice(0, 80));
+        }
+      }
+      if (data.resources && !pending.includes('resources') && data.resources.rss_bytes_per_file != null) check('notes', '资源开销：“是上界”写在正文里', /是上界/.test(body.resources), body.resources.slice(40, 110));
+      if (data.workloads && !pending.includes('workloads')) check('notes', '真实负载：“同时是兼容性测试”那一句只在检查全部通过时出现', data.workloads.consistent ? /三类对象完全一致/.test(body.compat) : body.compat === '', body.compat.slice(0, 60));
+      check('notes', '真机回放：“未经剪辑，只压缩了等待”写在导语里，终端下面没有图注', /未经剪辑/.test(body.replay) && /停顿/.test(body.replay), body.replay.slice(-40));
+    }
+
+    // 9. 全部展开之后再收起，页面回到默认状态：文字里仍然没有那些出处
+    const again = await textOf();
+    check('notes', '全部收起之后，页面文字回到默认状态', found(again.rendered).length === 0 && found(again.dom).length === 0, [...new Set([...found(again.rendered), ...found(again.dom)])].join('、'));
+    check('notes', '无横向溢出', (await overflow(page)) <= 1);
+    clean('notes', problems);
+    await page.close();
   }
 
   // ------------------------------------------------------------------ terminal + timeline

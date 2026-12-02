@@ -2,11 +2,12 @@
  * 第 2 部分“问题”：为什么需要它 —— 手滑、AI Agent、勒索软件三类事故。
  * 每类事故一行：左边说清楚传统文件系统为什么救不了，右边用一条小磁带画出它的“操作签名”。
  * 每行下面是三条有出处的真实事件 / 数据，来自 src/data/background.ts（某类为空时显示醒目的 TODO(research) 占位）。
+ * 出处不挂在每张卡片底部：本节末尾有一个默认收起的“资料来源”，点开才列出来。
  */
 import './problem.css';
 import type { ComponentChildren } from 'preact';
 import { BACKGROUND, type Fact, type IncidentId } from '../../data/background';
-import { Ic, TodoFlag } from '../../ui';
+import { Disclosure, Ic, TodoFlag } from '../../ui';
 import { Glyph, Tape, type Signature, type TickKind } from './Tape';
 import { agent, ransomware, slip } from './signatures';
 
@@ -101,15 +102,39 @@ function Facts({ list }: { list: Fact[] }) {
       {list.map((f) => (
         <li key={f.claim}>
           <p>{keepUnits(f.claim)}</p>
-          <cite>
-            <a href={f.url} target="_blank" rel="noreferrer" title={f.url}>
-              {f.source}
-            </a>
-            <span>{f.date}</span>
-          </cite>
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 本节末尾的“资料来源”：每类事故下面那几条事实依次出自哪里。链接只在点击时才会访问。 */
+function Sources() {
+  const groups = INCIDENTS.filter((it) => BACKGROUND[it.id].length > 0);
+  if (groups.length === 0) return null;
+  return (
+    <Disclosure class="pb-sources" id="problem-sources" summary="资料来源">
+      <p>每类事故下面的几条事实，依次出自下面这些公开资料；数字与原文一致。链接只在点击时才会访问。</p>
+      <dl class="pb-src">
+        {groups.map((it) => (
+          <div key={it.id}>
+            <dt>{it.name}</dt>
+            <dd>
+              <ol>
+                {BACKGROUND[it.id].map((f) => (
+                  <li key={f.claim}>
+                    <a href={f.url} target="_blank" rel="noreferrer" title={f.url}>
+                      {f.source}
+                    </a>
+                    {`，${f.date}`}
+                  </li>
+                ))}
+              </ol>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Disclosure>
   );
 }
 
@@ -120,13 +145,12 @@ export function Problem() {
         <header class="sec__head">
           <h2 class="sec__title">文件系统只记得“现在”</h2>
           <p class="sec__lead">
-            {'手滑的一条命令、失控的 AI Agent、勒索软件：起因各不相同，在磁盘上留下的结果却一样——旧内容被改掉的那一刻，就再也找不回来。下面是这三类事故画在时间轴上的样子。'}
+            {'手滑的一条命令、失控的 AI Agent、勒索软件：起因各不相同，在磁盘上留下的结果却一样——旧内容被改掉的那一刻，就再也找不回来。下面把这三类事故画在时间轴上，每个刻度是一次操作。'}
           </p>
         </header>
 
         <div class="pb-key">
-          <p>示意图：每个刻度是一次操作，画法与下面驾驶舱里的时间轴相同。</p>
-          <ul>
+          <ul aria-label="图例">
             {KEY.map(([k, label]) => (
               <li key={k}>
                 <Glyph k={k} />
@@ -168,6 +192,8 @@ export function Problem() {
             {'。'}
           </p>
         </div>
+
+        <Sources />
       </div>
     </section>
   );

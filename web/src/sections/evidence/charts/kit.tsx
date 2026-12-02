@@ -52,7 +52,7 @@ export interface RegionProps {
   /** 数据是真的、但还会被替换（临时数据）→ 显示这个标记（示例数据的标记优先） */
   flag?: string;
   legend?: LegendItem[];
-  /** 测法说明（图下方） */
+  /** 这张图是怎么量的（测试条件、口径、原始记录在哪）：不常驻在页面上，点标题旁的“怎么测的”才展开 */
   note?: string;
   chart: ComponentChildren;
   /** 表格视图；不给就没有“图表 / 表格”切换（这一块本身就是表格时） */
@@ -68,6 +68,8 @@ export interface RegionProps {
 
 export function Region({ id, span, topic, title, sub, placeholder, flag, legend, note, chart, table, missing, pending, wait, lead }: RegionProps) {
   const [view, setView] = useState<'chart' | 'table'>('chart');
+  const [how, setHow] = useState(false);
+  const howId = `${id}-how`;
   if (!__FINAL_BUILD__ && pending) {
     return (
       <figure class={cx('ev-region', `ev-region--${span}`, 'ev-region--wait')} id={id} aria-label={`${topic}（等待数据）`}>
@@ -90,32 +92,42 @@ export function Region({ id, span, topic, title, sub, placeholder, flag, legend,
           <h3 class="ev-region__title">{missing ? topic : title}</h3>
           {!missing && sub && <p class="ev-region__sub">{sub}</p>}
         </div>
-        {!missing && table != null && (
-          <Seg
-            label={`${topic}：查看方式`}
-            value={view}
-            onChange={setView}
-            options={[
-              {
-                value: 'chart',
-                label: (
-                  <span class="ev-segl">
-                    <Ic.Chart size={13} />
-                    图表
-                  </span>
-                ),
-              },
-              {
-                value: 'table',
-                label: (
-                  <span class="ev-segl">
-                    <Ic.Table size={13} />
-                    表格
-                  </span>
-                ),
-              },
-            ]}
-          />
+        {!missing && (table != null || note) && (
+          <div class="ev-region__tools">
+            {table != null && (
+              <Seg
+                label={`${topic}：查看方式`}
+                value={view}
+                onChange={setView}
+                options={[
+                  {
+                    value: 'chart',
+                    label: (
+                      <span class="ev-segl">
+                        <Ic.Chart size={13} />
+                        图表
+                      </span>
+                    ),
+                  },
+                  {
+                    value: 'table',
+                    label: (
+                      <span class="ev-segl">
+                        <Ic.Table size={13} />
+                        表格
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+            )}
+            {note && (
+              <button type="button" class="ev-how" aria-expanded={how} aria-controls={howId} onClick={() => setHow(!how)}>
+                <Ic.Info size={13} />
+                怎么测的
+              </button>
+            )}
+          </div>
         )}
       </header>
       {missing ? (
@@ -134,18 +146,20 @@ export function Region({ id, span, topic, title, sub, placeholder, flag, legend,
           <div class="ev-region__body" data-view={view}>
             {view === 'chart' || table == null ? chart : table}
           </div>
-          {note && <Note text={note} />}
+          {/* 只在点开之后才渲染：默认状态下页面上（和页面文字里）没有这段说明 */}
+          {note && how && <Method id={howId} text={note} />}
         </>
       )}
     </figure>
   );
 }
 
-/** 图下方的测法说明。以 “TODO(xxx)：” 开头的说明本身就是待办，前缀用占位样式标出。 */
-function Note({ text }: { text: string }) {
+/** 点开“怎么测的”之后的那一段（正文字号）。以 “TODO(xxx)：” 开头的说明本身就是待办，前缀用占位样式标出。 */
+function Method({ id, text }: { id: string; text: string }) {
   const m = /^(TODO\([\w-]+\))[:：]\s*([\s\S]*)$/.exec(text);
   return (
-    <figcaption class="ev-region__note">
+    <p class="ev-region__how" id={id}>
+      <b>怎么测的：</b>
       {m ? (
         <>
           <span class="ev-slot ev-slot--note">{m[1]}</span>
@@ -154,7 +168,7 @@ function Note({ text }: { text: string }) {
       ) : (
         text
       )}
-    </figcaption>
+    </p>
   );
 }
 

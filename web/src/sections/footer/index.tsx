@@ -1,7 +1,6 @@
-/** 第 7 部分“页脚”：课程信息、小组成员、技术栈、致谢、构建信息。安静、克制。 */
+/** 第 7 部分“页脚”：课程信息、小组成员、技术栈、致谢。安静、克制；不放构建时间之类的说明小字。 */
 import './footer.css';
 import type { ComponentChildren } from 'preact';
-import { fmtDateTime } from '../../lib/format';
 import { TodoFlag, Wordmark } from '../../ui';
 
 const STACK: [what: string, how: ComponentChildren][] = [
@@ -14,7 +13,7 @@ const STACK: [what: string, how: ComponentChildren][] = [
   ],
   ['FUSE 适配层', 'fuser 0.19'],
   ['浏览器里的内核', 'WebAssembly（wasm32，纯 C ABI，不依赖 wasm-bindgen）'],
-  ['这个网页', 'TypeScript、Preact、Vite，构建成单个可离线打开的 HTML'],
+  ['这个网页', 'TypeScript、Preact、Vite，构建成单个可离线打开的 HTML：字体、图标和文件系统内核都在里面，不请求任何外部资源'],
 ];
 
 /**
@@ -30,7 +29,6 @@ const THANKS: [name: string, role: string][] = [
 ];
 
 export function Footer() {
-  const built = Date.parse(__BUILD_TIME__);
   return (
     <footer class="ft" id="footer">
       <div class="sec__inner ft__grid">
@@ -80,13 +78,6 @@ export function Footer() {
         </div>
       </div>
 
-      <div class="sec__inner ft__base">
-        <p>这个页面是一个单文件 HTML：字体、图标和文件系统内核都在里面，不请求任何外部资源。</p>
-        <p>
-          {'构建于 '}
-          <time dateTime={__BUILD_TIME__}>{Number.isFinite(built) ? fmtDateTime(built) : __BUILD_TIME__}</time>
-        </p>
-      </div>
     </footer>
   );
 }

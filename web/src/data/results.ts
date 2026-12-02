@@ -370,6 +370,8 @@ export interface MicroGroup extends GroupMeta {
   /** 数据种类，如 text / random */
   patterns: { id: string; label: string }[];
   rows: MicroRow[];
+  /** 两种数据各能被 LZ4 压到多少（倍数）；没量到的不列 */
+  lz4_ratio: { id: string; label: string; ratio: number }[];
 }
 
 /** 线程数 × 调度提示的对照实验里，某个线程数下的一个测量值。 */
@@ -420,6 +422,8 @@ export interface DaemonMemory {
 /** 真实负载耗时：数值越低越好（unit 通常为 "s"）。 */
 export interface WorkloadGroup extends GroupMeta {
   rows: ComparisonRow[];
+  /** 每个负载的检查项全部通过，而且三类对象上的结果完全一致（页面据此写“同时是兼容性测试”那一句） */
+  consistent: boolean;
   /** 这一轮里守护进程的常驻内存；评测汇总里没有这一项时为 null */
   daemon_memory: DaemonMemory | null;
 }
@@ -779,11 +783,16 @@ export function normalizeResults(input: unknown): Results {
         for (const [k, x] of Object.entries(r.values)) values[k] = num(x);
         return [{ id: str(r.id) ?? `micro-${i}`, label, detail: str(r.detail), stage: r.stage === true, unit: str(r.unit) ?? '', values }];
       });
-      return rows.length && patterns.length ? { ...meta(g), patterns, rows } : null;
+      const lz4_ratio = list(g.lz4_ratio).flatMap((q) => {
+        const id = str(q.id);
+        const ratio = num(q.ratio);
+        return id && ratio != null ? [{ id, label: str(q.label) ?? id, ratio }] : [];
+      });
+      return rows.length && patterns.length ? { ...meta(g), patterns, rows, lz4_ratio } : null;
     }),
     workloads: group('workloads', (g) => {
       const rows = comparisonRows(g.rows);
-      return rows.length ? { ...meta(g), rows, daemon_memory: daemonMemory(g.daemon_memory) } : null;
+      return rows.length ? { ...meta(g), rows, consistent: g.consistent === true, daemon_memory: daemonMemory(g.daemon_memory) } : null;
     }),
     threads: group('threads', (g) => {
       const points = (v: unknown): ThreadsPoint[] =>

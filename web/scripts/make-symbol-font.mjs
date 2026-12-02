@@ -119,17 +119,34 @@ const glyphs = [
   glyph('heavyballotx', 0x2718, [stroke(CROSS_A, 104), stroke(CROSS_B, 104)]),
 ];
 
-const font = new opentype.Font({
-  familyName: 'RewindFS Symbols',
-  styleName: 'Regular',
-  unitsPerEm: UPM,
-  ascender: ASCENDER,
-  descender: DESCENDER,
-  designer: 'RewindFS',
-  description: 'Hand-drawn status marks used in RewindFS terminal recordings.',
-  glyphs,
-});
-const otf = Buffer.from(font.toArrayBuffer());
+// opentype.js 会把“现在”写进字体的 head 表（created / modified），同样的字形每次生成的字节都不一样，
+// 连带着整个 dist/index.html 每次构建都变。生成期间把时钟固定在一个常数上：同样的输入，同样的字节。
+const FIXED_TIME = Date.UTC(2026, 11, 1);
+const RealDate = globalThis.Date;
+let otf;
+try {
+  globalThis.Date = class extends RealDate {
+    constructor(...args) {
+      super(...(args.length ? args : [FIXED_TIME]));
+    }
+    static now() {
+      return FIXED_TIME;
+    }
+  };
+  const font = new opentype.Font({
+    familyName: 'RewindFS Symbols',
+    styleName: 'Regular',
+    unitsPerEm: UPM,
+    ascender: ASCENDER,
+    descender: DESCENDER,
+    designer: 'RewindFS',
+    description: 'Hand-drawn status marks used in RewindFS terminal recordings.',
+    glyphs,
+  });
+  otf = Buffer.from(font.toArrayBuffer());
+} finally {
+  globalThis.Date = RealDate;
+}
 const woff2 = await fontverter.convert(otf, 'woff2');
 writeFileSync(join(outDir, 'rewind-symbols.woff2'), woff2);
 console.log(`[fonts] 符号字体：${glyphs.length - 1} 个字形（${glyphs.slice(1).map((g) => String.fromCodePoint(g.unicode)).join(' ')}）→ ${woff2.length} 字节`);

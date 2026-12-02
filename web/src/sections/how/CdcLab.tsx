@@ -623,8 +623,7 @@ export function CdcLab() {
             sub={
               cfg ? (
                 <>
-                  切点跟着内容走 · 块长 {fmtBytes(cfg.chunk_min, 0)} – {fmtBytes(cfg.chunk_max, 0)}，平均 {fmtBytes(cfg.chunk_avg, 0)} · 来自内核的{' '}
-                  <span class="mono">chunks</span> 接口
+                  切点跟着内容走 · 块长 {fmtBytes(cfg.chunk_min, 0)} – {fmtBytes(cfg.chunk_max, 0)}，平均 {fmtBytes(cfg.chunk_avg, 0)}
                 </>
               ) : (
                 '切点跟着内容走'

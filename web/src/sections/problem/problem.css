@@ -5,7 +5,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px 32px;
   padding-bottom: 14px;
   color: var(--text-2);
@@ -89,29 +89,6 @@
 .pb-facts li p {
   color: var(--text-0);
   text-wrap: pretty;
-}
-.pb-facts cite {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 10px;
-  margin-top: 6px;
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  font-style: normal;
-  line-height: 1.6;
-}
-.pb-facts cite a {
-  color: var(--text-1);
-  text-decoration: underline;
-  text-decoration-color: var(--line);
-  text-underline-offset: 3px;
-}
-.pb-facts cite a:hover {
-  color: var(--text-0);
-  text-decoration-color: var(--text-2);
-}
-.pb-facts cite span {
-  font-variant-numeric: tabular-nums;
 }
 
 /* 右侧：一块“仪表”——上面是磁带，下面是在 RewindFS 上怎么收场 */
@@ -271,6 +248,40 @@
 }
 .pb-close__next a:hover {
   color: var(--primary-2);
+}
+
+/* ---------------------------------------------------------------- 资料来源（默认收起） */
+.pb-sources {
+  margin-top: clamp(28px, 3.4vw, 56px);
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.pb-src > div {
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  gap: 4px 24px;
+  padding: 10px 0;
+}
+.pb-src > div + div {
+  border-top: 1px solid var(--line);
+}
+.pb-src dt {
+  color: var(--text-0);
+  font-weight: 600;
+}
+.pb-src dd {
+  margin: 0;
+}
+.pb-src ol {
+  margin: 0;
+  padding-left: 1.5em;
+  list-style: decimal;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .pb-src > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------------------------------------------------------------- 窄屏 */

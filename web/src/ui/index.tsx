@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Actor, OpKind } from '../api/types';
 import { isLoginSession, kindClass, KIND_LABEL, loginLabel } from '../lib/format';
 
+import { Ic } from './icons';
+
 export { Ic, LogoMark, Wordmark } from './icons';
 export type { IconName } from './icons';
 
@@ -230,6 +232,51 @@ export function Tabs<T extends string>({
         </button>
       ))}
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ 展开块
+/**
+ * 默认收起的一块：一行摘要，点开才有内容。
+ * 用来放“出自哪里、在什么条件下测的”这类按需查看的信息：它们不以小字常驻在页面上，但要找得到。
+ * 内容只在展开之后才渲染，所以收起时页面的文字里没有它们；展开后用正文字号（.more__body）。
+ * 可以由外面控制开合（open / onToggle），比如从别处的链接点开它。
+ */
+export function Disclosure({
+  id,
+  summary,
+  children,
+  class: cls,
+  open,
+  onToggle,
+}: {
+  id?: string;
+  summary: ComponentChildren;
+  children: ComponentChildren;
+  class?: string;
+  open?: boolean;
+  onToggle?: (open: boolean) => void;
+}) {
+  const [inner, setInner] = useState(false);
+  const isOpen = open ?? inner;
+  return (
+    <details
+      class={cx('more', cls)}
+      id={id}
+      open={isOpen}
+      onToggle={(e) => {
+        const now = (e.currentTarget as HTMLDetailsElement).open;
+        if (now === isOpen) return;
+        setInner(now);
+        onToggle?.(now);
+      }}
+    >
+      <summary class="more__sum">
+        <Ic.ChevronRight size={16} />
+        <span>{summary}</span>
+      </summary>
+      {isOpen && <div class="more__body">{children}</div>}
+    </details>
   );
 }
 

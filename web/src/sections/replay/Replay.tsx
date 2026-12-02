@@ -4,6 +4,8 @@
  * 在服务器上录下的终端（asciicast v2，`bench/results/demos/*.cast`）在构建期内联进来
  * （vite.config.ts 的 rewindCastsInline → `virtual:rewind-casts`），这里用自带的终端模拟器（vt.ts）回放：
  * 不自动播放，滚出视口自动暂停，播完停在最后一帧；一份录制都没有时显示留位的空状态。
+ * 终端下面不放图注：“未经剪辑、只压缩了等待时间”写在左边的导语里；文件名、录制时间这些出处
+ * 由 recordingFacts() 交给“实测证据”末尾默认收起的那一块。
  * 终端的字号与尺寸全由 CSS 按 cols / rows 算出（见 replay.css），这里不做任何测量。
  */
 import './replay.css';
@@ -50,6 +52,31 @@ interface Recording {
   cast: Cast;
   /** 封面帧（第一帧非空画面）在播放时间轴上的时刻 */
   poster: number;
+}
+
+/** 一段录制的出处（页面默认不显示，展开“测试条件与原始数据”才列出来）。 */
+export interface RecordingFact {
+  name: string;
+  title: string;
+  file: string;
+  /** 是不是在真实挂载的 RewindFS 上录的 */
+  mounted: boolean;
+  when: { iso: string; text: string } | null;
+  duration: string;
+  /** 压缩等待时间之前的时长；与播放时长差不多时为 null */
+  rawDuration: string | null;
+}
+
+export function recordingFacts(files: CastFile[] = casts): RecordingFact[] {
+  return load(files).recs.map((r) => ({
+    name: r.name,
+    title: r.title,
+    file: `${r.name}.cast`,
+    mounted: isMounted(r.name),
+    when: r.cast.header.timestamp != null ? recordedAt(r.cast.header.timestamp) : null,
+    duration: clockTotal(r.cast.duration),
+    rawDuration: r.cast.rawDuration - r.cast.duration > 0.5 ? clockTotal(r.cast.rawDuration) : null,
+  }));
 }
 
 function load(files: CastFile[]): { recs: Recording[]; bad: string[] } {
@@ -482,8 +509,6 @@ function Player({ rec }: { rec: Recording }) {
 
   /** 封面：还没播放过、也没拖过进度条时，画面中央放一个大的播放按钮 */
   const poster = !touched && !playing;
-  const when = cast.header.timestamp != null ? recordedAt(cast.header.timestamp) : null;
-  const squeezed = cast.rawDuration - cast.duration > 0.5;
 
   return (
     <figure class="rp-fig" ref={fig} style={`--rp-cols:${cast.cols};--rp-rows:${cast.rows}`}>
@@ -542,39 +567,6 @@ function Player({ rec }: { rec: Recording }) {
           onRate={setRate}
         />
       </Panel>
-      <figcaption class="rp-cap">
-        <p>
-          {isMounted(rec.name) ? '在真实挂载的 RewindFS 上录制的终端' : '在服务器上录制的真实终端'}（asciicast v2），未经剪辑，只压缩了等待时间：超过{' '}
-          {cast.idleLimit} 秒的停顿按 {cast.idleLimit} 秒播放。
-        </p>
-        <dl class="rp-meta">
-          <div>
-            <dt>文件</dt>
-            <dd class="mono">{rec.name}.cast</dd>
-          </div>
-          <div>
-            <dt>终端</dt>
-            <dd>
-              {cast.cols} 列 × {cast.rows} 行
-            </dd>
-          </div>
-          {when && (
-            <div>
-              <dt>录制于</dt>
-              <dd>
-                <time dateTime={when.iso}>{when.text}</time>
-              </dd>
-            </div>
-          )}
-          <div>
-            <dt>时长</dt>
-            <dd>
-              {clockTotal(cast.duration)}
-              {squeezed && `（录制时 ${clockTotal(cast.rawDuration)}）`}
-            </dd>
-          </div>
-        </dl>
-      </figcaption>
     </figure>
   );
 }
@@ -627,9 +619,6 @@ function Placeholder() {
           disabled
         />
       </Panel>
-      <figcaption class="rp-cap">
-        <p>这里放的将是在服务器上录制的真实终端（asciicast v2）：不剪辑，只压缩等待时间。</p>
-      </figcaption>
     </figure>
   );
 }
@@ -661,7 +650,7 @@ export function Replay({ source = casts }: ReplayProps = {}) {
             真机回放
           </h3>
           <p class="rp-lead">
-            上面那个驾驶舱里跑的是浏览器里的内核；这里放的是在服务器上真实挂载之后录下来的终端。
+            {`上面那个驾驶舱里跑的是浏览器里的内核；这里放的是在服务器上真实挂载之后录下来的终端${rec ? `，未经剪辑，只把超过 ${rec.cast.idleLimit} 秒的停顿压到了 ${rec.cast.idleLimit} 秒` : ''}。`}
             {!recs.some((r) => isMounted(r.name)) && '（真实挂载的几段还在录制中。）'}
           </p>
 
@@ -677,7 +666,6 @@ export function Replay({ source = casts }: ReplayProps = {}) {
                     </span>
                     <span class="rp-item__text">
                       <span class="rp-item__title">{TITLES[r]}</span>
-                      <span class="rp-item__meta">{r}.cast</span>
                     </span>
                     <span class="rp-item__dur">待录制</span>
                   </div>
@@ -691,9 +679,6 @@ export function Replay({ source = casts }: ReplayProps = {}) {
                     </span>
                     <span class="rp-item__text">
                       <span class="rp-item__title">{r.title}</span>
-                      <span class="rp-item__meta">
-                        {r.name}.cast · {r.cast.cols}×{r.cast.rows}
-                      </span>
                     </span>
                     <span class="rp-item__dur num">{clockTotal(r.cast.duration)}</span>
                   </button>

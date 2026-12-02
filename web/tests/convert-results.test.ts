@@ -705,7 +705,12 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
     ]);
     expect(report.some((l: string) => l.includes('BLAKE3') && l.includes('未输出'))).toBe(true);
     expect(results.micro.note).toContain('每项处理 256 MiB 数据');
-    expect(results.micro.note).toContain('文本数据 1.75×，随机数据 1.00×');
+    // 压缩率是结果，不是测法：作为数据交给页面（页面写在这一块的正文里），不拼进“怎么测的”
+    expect(results.micro.note).not.toContain('压缩率');
+    expect(r.micro!.lz4_ratio).toEqual([
+      { id: 'text', label: '文本数据', ratio: 1.75 },
+      { id: 'random', label: '随机数据', ratio: 1 },
+    ]);
   });
 
   it('真实负载：按 WORKLOADS 的顺序；多出来的负载不输出，但在报告里提一句', () => {
@@ -714,12 +719,15 @@ describe('convert-results：各组取对了字段，页面的规整函数一行�
       ['cargo', 's', 4],
     ]);
     expect(report.some((l: string) => l.includes('brand-new') && l.includes('WORKLOADS'))).toBe(true);
-    // 全部检查项通过时，说明里才写“三类对象完全一致”；有没通过的检查项时报告问题
-    expect(results.workloads.note).toContain('三类对象完全一致');
+    // 全部检查项通过时才标 consistent（页面据此在图下写“这同时是兼容性测试……三类对象完全一致”）；有没通过的检查项时报告问题
+    expect(results.workloads.consistent).toBe(true);
+    expect(r.workloads!.consistent).toBe(true);
+    expect(results.workloads.note).not.toContain('完全一致'); // 结论不放在“怎么测的”里
     const bad = fixture('complete');
     bad.realworld.crosscheck_consistent = false;
     const out = convert(bad);
-    expect(out.results.workloads.note).not.toContain('完全一致');
+    expect(out.results.workloads.consistent).toBe(false);
+    expect(normalizeResults(out.results).workloads!.consistent).toBe(false);
     expect(out.problems.some((p: string) => p.includes('真实负载'))).toBe(true);
   });
 

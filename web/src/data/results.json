@@ -2047,7 +2047,7 @@
     ]
   },
   "micro": {
-    "note": "内核库的单线程微基准，不经过 FUSE。每项处理 256 MiB 数据，重复 5 次，取中位数。LZ4 的压缩率：文本数据 1.74×，随机数据 1.00×。",
+    "note": "内核库的单线程微基准，不经过 FUSE。每项处理 256 MiB 数据，重复 5 次，取中位数。",
     "patterns": [
       {
         "id": "text",
@@ -2139,10 +2139,22 @@
           "random": 2511.637121180369
         }
       }
+    ],
+    "lz4_ratio": [
+      {
+        "id": "text",
+        "label": "文本数据",
+        "ratio": 1.742497314983902
+      },
+      {
+        "id": "random",
+        "label": "随机数据",
+        "ratio": 0.996016482563387
+      }
     ]
   },
   "workloads": {
-    "note": "真实工具各跑若干次，取墙上时间的中位数；三个对象都在内存盘上（原生 tmpfs / FUSE 透传到 tmpfs / RewindFS 的数据目录在 tmpfs）。这同时是兼容性测试：每个负载的结果逐项核对过（目录树、git 提交哈希、程序输出、sqlite 查询），三类对象完全一致。",
+    "note": "真实工具各跑若干次，取墙上时间的中位数；三个对象都在内存盘上（原生 tmpfs / FUSE 透传到 tmpfs / RewindFS 的数据目录在 tmpfs）。",
     "rows": [
       {
         "id": "untar",
@@ -2199,6 +2211,7 @@
         }
       }
     ],
+    "consistent": true,
     "daemon_memory": {
       "runs": 15,
       "rewindfs": {

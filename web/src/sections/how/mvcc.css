@@ -385,10 +385,11 @@ button.mv-row[aria-pressed='true'] .mv-dot {
   gap: 6px;
   margin-top: 12px;
   padding-left: 12px;
-  color: var(--text-2);
-  font-size: 13px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
   line-height: 1.7;
 }
+/* 怎么读这张图：读图必需的一句，正文字号、正文颜色 */
 .mv-caption p {
   max-width: 60em;
 }
@@ -490,10 +491,11 @@ button.mv-row[aria-pressed='true'] .mv-dot {
   color: var(--mv-c);
   font-family: var(--font-mono);
 }
+/* 按钮下面那句“恢复 / 拖动会发生什么”：与这张卡片里的正文同一字号、同一颜色，不做成卡片底部的小字 */
 .mv-restore p,
 .mv-hint {
-  color: var(--text-2);
-  font-size: 13px;
+  color: var(--text-1);
+  font-size: 13.5px;
   line-height: 1.7;
 }
 .mv-restore p {

@@ -838,14 +838,14 @@ export function convert(summary, { final = [], preview = false, provisional = ''
     needDoc('micro', ['单线程', '不经过 FUSE']);
     const reps = Math.max(0, ...rows.filter((r) => MICRO_ROWS.some((q) => String(r.id).startsWith(q.row + '.'))).map((r) => (Array.isArray(r.values) ? r.values.length : 0)));
     // 两种数据各能压多少：取 summary 里量到的 LZ4 压缩率
-    const ratio = MICRO_PATTERNS.map((p) => [p.label, medianOf(byId.get(`lz4.ratio.${p.id}`)?.values)]).filter(([, v]) => v != null);
+    const ratio = MICRO_PATTERNS.map((p) => ({ id: p.id, label: p.label, ratio: medianOf(byId.get(`lz4.ratio.${p.id}`)?.values) })).filter((q) => q.ratio != null);
     report.push(`写入流水线：${out.length} 行 × ${MICRO_PATTERNS.length} 种数据`);
     return {
-      note: `内核库的单线程微基准，不经过 FUSE。${num(summary.micro.size) ? `每项处理 ${summary.micro.size / (1024 * 1024)} MiB 数据，` : ''}${reps ? `重复 ${reps} 次，取中位数。` : ''}${
-        ratio.length ? `LZ4 的压缩率：${ratio.map(([label, v]) => `${label} ${v.toFixed(2)}×`).join('，')}。` : ''
-      }`,
+      note: `内核库的单线程微基准，不经过 FUSE。${num(summary.micro.size) ? `每项处理 ${summary.micro.size / (1024 * 1024)} MiB 数据，` : ''}${reps ? `重复 ${reps} 次，取中位数。` : ''}`,
       patterns: MICRO_PATTERNS,
       rows: out,
+      // 两种数据各能压多少（结果，不是测法）：页面写在这一块的正文里
+      lz4_ratio: ratio,
     };
   });
 
@@ -888,10 +888,10 @@ export function convert(summary, { final = [], preview = false, provisional = ''
       report.push('真实负载：summary.realworld.daemon_memory 里没有数据（页面上不写守护进程内存那一段）');
     }
     return {
-      note: `真实工具各跑若干次，取墙上时间的中位数；三个对象都在内存盘上（原生 tmpfs / FUSE 透传到 tmpfs / RewindFS 的数据目录在 tmpfs）。${
-        checked ? '这同时是兼容性测试：每个负载的结果逐项核对过（目录树、git 提交哈希、程序输出、sqlite 查询），三类对象完全一致。' : ''
-      }`,
+      note: '真实工具各跑若干次，取墙上时间的中位数；三个对象都在内存盘上（原生 tmpfs / FUSE 透传到 tmpfs / RewindFS 的数据目录在 tmpfs）。',
       rows,
+      // 每个负载的检查项全部通过、三类对象上的结果完全一致：页面据此写“这同时是兼容性测试”那一句
+      consistent: checked,
       ...(daemonMemory ? { daemon_memory: daemonMemory } : {}),
     };
   });

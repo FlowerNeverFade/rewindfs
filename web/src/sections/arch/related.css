@@ -15,11 +15,6 @@
   font-size: var(--fs-body);
   line-height: 1.85;
 }
-.rl__text .rl__fine {
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-2);
-}
 .rl__table {
   min-width: 0;
   overflow-x: auto;
@@ -100,18 +95,16 @@
   min-width: 300px;
   color: var(--text-1);
 }
-.rl-src {
-  display: inline-block;
-  margin-left: 8px;
-  color: var(--text-2);
-  font-size: 12px;
-  text-decoration: underline;
-  text-decoration-color: var(--line);
-  text-underline-offset: 3px;
-  white-space: nowrap;
+/* 资料来源（默认收起，在左边正文下面） */
+.rl__more {
+  margin-top: 18px;
 }
-.rl-src:hover {
-  color: var(--cyan);
+.rl__text .rl__more p {
+  margin-top: 0;
+}
+.rl-srcs {
+  padding-left: 1.3em;
+  list-style: disc;
 }
 
 /* 本作品这一行：橙色 = RewindFS */

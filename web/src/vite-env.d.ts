@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
 
-declare const __BUILD_TIME__: string;
 /**
  * 这次构建是不是终版（评测数据全部定稿、真机录制齐全；见 vite.config.ts 的 isFinalBuild）。
  * 只用来把“等待数据 / 示例数据 / 待录制”这些占位界面从终版里去掉：写成 `!__FINAL_BUILD__ && …`，打包器会删掉整段代码。

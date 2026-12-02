@@ -50,7 +50,20 @@ try {
     await sleep(5200);
     await shot(page, '01-hero.png', '首屏：口号、版本堆栈标题、会呼吸的时间轴（三类事故各自被倒带）');
     await scrollTo(page, '#problem', 40);
-    await shot(page, '02-problem.png', '“问题”一节：三类事故的操作签名与带出处的事实');
+    await shot(page, '02-problem.png', '“问题”一节：三类事故的操作签名，每类下面三条真实的事件或数据（出处在本节末尾，默认收起）');
+    {
+      // 点开本节末尾的“资料来源”
+      await page.evaluate(() => document.querySelector('#problem-sources summary')?.click());
+      await sleep(300);
+      await page.evaluate(() => {
+        const el = document.getElementById('problem-sources');
+        if (el) window.scrollTo({ top: el.getBoundingClientRect().bottom + scrollY - innerHeight + 60, behavior: 'instant' });
+      });
+      await sleep(500);
+      await shot(page, '02b-problem-sources.png', '“问题”一节末尾：点开“资料来源”之后（默认收起；每条事实一个出处链接，链接只在点击时才会访问）');
+      await page.evaluate(() => document.querySelector('#problem-sources summary')?.click());
+      await sleep(200);
+    }
     await gotoCockpit(page);
     await sleep(600);
     await shot(page, '03-cockpit.png', '驾驶舱初始状态：文件树 / 文件查看器 / 终端 / 操作流 / Guardian / 时间轴');
@@ -150,7 +163,7 @@ try {
     await shot(page, '46-how-guardian-rules.png', '原理 · Guardian 的计分规则表、告警条件、不计分的情形与已知的盲区（每一条都由测试在真实内核上核对）');
     await scrollTo(page, '#evidence', 50);
     await sleep(900);
-    await shot(page, '50-evidence.png', '实测证据 · 开头：测试环境，以及“正确性与崩溃一致性”账本的上半部分（数据没定稿时这里还会有一条状态横幅）');
+    await shot(page, '50-evidence.png', '实测证据 · 开头：导语，以及“正确性与崩溃一致性”账本的上半部分（数据没定稿时这里还会有一条状态横幅；测试环境收在本节末尾）');
     await scrollTo(page, '#ev-checks', 68);
     await shot(page, '52-evidence-checks.png', '实测证据 · 正确性与崩溃一致性：五项测试的规模、核对次数与发现的不一致（账本）');
     {
@@ -166,6 +179,15 @@ try {
     }
     await scrollTo(page, '#ev-timetravel', 68);
     await shot(page, '53-evidence-timetravel.png', '实测证据 · 时间旅行的耗时（恢复 / 按进程撤销 / 列出差异 / 打标签，随文件数）与资源开销表（说明里点出真实负载那一轮结束时的内存）');
+    {
+      // 点开这两块标题旁的“怎么测的”：测法出现在图的下面
+      await page.evaluate(() => document.querySelectorAll('#ev-timetravel .ev-how, #ev-resources .ev-how').forEach((b) => b.click()));
+      await sleep(300);
+      await scrollTo(page, '#ev-timetravel', 68);
+      await shot(page, '53b-evidence-how.png', '实测证据 · 点开两块标题旁的“怎么测的”之后：测法出现在图的下面（默认不显示，每张图都有）');
+      await page.evaluate(() => document.querySelectorAll('#ev-timetravel .ev-how, #ev-resources .ev-how').forEach((b) => b.click()));
+      await sleep(200);
+    }
     await scrollTo(page, '#ev-space', 68);
     await shot(page, '54-evidence-space.png', '实测证据 · 分块方式对比（五份语料 × 五种方式的合计倍数）与逐版本增长（挂载后的实测）');
     await scrollTo(page, '#ev-guardian', 68);
@@ -196,17 +218,34 @@ try {
       await scrollTo(page, '.rp, #rp-title', 90);
       await page.evaluate(() => [...document.querySelectorAll('.rp button')].find((b) => /播放/.test(b.textContent + (b.getAttribute('aria-label') ?? '')))?.click());
       await sleep(4200);
-      await shot(page, '51-replay.png', '真机回放：在真实挂载点上录制的终端（asciicast）');
+      await shot(page, '51-replay.png', '真机回放：在真实挂载点上录制的终端；下面是本节末尾默认收起的“测试条件与原始数据”');
+    }
+    {
+      // 点开本节末尾的“测试条件与原始数据”
+      await page.evaluate(() => document.querySelector('#ev-conditions summary')?.click());
+      await sleep(300);
+      await scrollTo(page, '#ev-conditions', 90);
+      await shot(page, '51b-evidence-conditions.png', '实测证据末尾：点开“测试条件与原始数据”之后（默认收起）——测试机、被测版本、数据文件、各段录制的文件名与录制时间');
+      await page.evaluate(() => document.querySelector('#ev-conditions summary')?.click());
+      await sleep(200);
     }
     await scrollTo(page, '#arch', 50);
     await sleep(900);
     await shot(page, '60-arch.png', '架构与代码地图：点模块看职责与源码位置');
     await scrollTo(page, '#related', 70);
     await sleep(500);
-    await shot(page, '62-related.png', '相关工作对比表（Elephant / Wayback / NILFS2 / ShieldFS / YoloFS / ContextFS）');
+    await shot(page, '62-related.png', '相关工作对比表（Elephant / Wayback / NILFS2 / ShieldFS / YoloFS / ContextFS）；各行的出处在左边默认收起的“资料来源”里');
+    {
+      await page.evaluate(() => document.querySelector('#related-sources summary')?.click());
+      await sleep(300);
+      await scrollTo(page, '#related', 70);
+      await shot(page, '62b-related-sources.png', '相关工作：点开“资料来源”之后（默认收起；表里每一行一个出处链接）');
+      await page.evaluate(() => document.querySelector('#related-sources summary')?.click());
+      await sleep(200);
+    }
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
     await sleep(700);
-    await shot(page, '61-footer.png', '页脚：课程信息、技术栈与致谢');
+    await shot(page, '61-footer.png', '页脚：课程信息、技术栈与致谢（没有构建时间之类的说明小字）');
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await sleep(400);
     await shot(page, '90-full-page.png', '整页长图（1920 宽）', { fullPage: true });

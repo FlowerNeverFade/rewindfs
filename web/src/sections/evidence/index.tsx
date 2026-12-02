@@ -6,6 +6,9 @@
  * 然后是“留着全部历史要占多少空间”、“Guardian 拦得住什么、拦不住什么”，最后是代价（性能）与真机回放。
  * 评测汇总里还没有定稿的组显示“等待数据 · TODO(bench)”，不放任何数字；
  * 数据是真实的测量、但已经知道还会被整体替换时（results.json 的 provisional），每张图都带“临时数据”标记。
+ *
+ * 页面上不留小字附注：读图必需的话写在每一块的正文里；“怎么测的”点标题旁的按钮才展开（Region 的 note）；
+ * 测试机、被测版本、数据文件、各段录制的出处收在本节末尾默认收起的“测试条件与原始数据”里。
  */
 import './evidence.css';
 import type { ComponentChildren } from 'preact';
@@ -16,8 +19,8 @@ import {
   type BenchSystem, type ComparisonRow, type GroupKey, type GuardianCost, type Results, type SpaceRow, type TimeTravelRow,
 } from '../../data/results';
 import { fmtBytes, fmtDuration, fmtNum, fmtPct, fmtRatio } from '../../lib/format';
-import { Ic, Seg, TodoFlag } from '../../ui';
-import { Replay } from '../replay/Replay';
+import { Disclosure, Seg, TodoFlag } from '../../ui';
+import { Replay, recordingFacts } from '../replay/Replay';
 import { ChecksLedger, ChecksTable } from './charts/Checks';
 import { FixesStrip, FixesTable } from './charts/Fixes';
 import { GROWTH_LEGEND, GrowthCharts, GrowthTable, chartRows } from './charts/Growth';
@@ -91,6 +94,9 @@ export function Evidence() {
   const hasPassthrough = !!sys(SYS_PASSTHROUGH);
   const waiting = (k: GroupKey) => r.pending.includes(k);
   const flag = !__FINAL_BUILD__ && r.provisional ? PROVISIONAL_FLAG : undefined;
+  // 本节末尾的“测试条件与原始数据”：导语里的链接也能把它点开
+  const [condOpen, setCondOpen] = useState(false);
+  const casts = recordingFacts();
   const env = r.environment;
   const envItems: [string, string | undefined][] = [
     ['CPU', env.cpu],
@@ -172,10 +178,6 @@ export function Evidence() {
     return a != null && b != null && b > 0 ? [1 - a / b] : [];
   });
   const spLossExt = extent(spRegionLoss);
-  const spNote =
-    [sp?.note, spLossExt ? `与不分区的 FastCDC 相比，分区让合计倍数低了 ${range(spLossExt, (v) => fmtPct(v, 1))}（${spRegionLoss.length} 份测了这个对照的语料，见表格）。` : null]
-      .filter(Boolean)
-      .join('') || undefined;
 
   // ---------------------------------------------------------------- 逐版本增长
   const gw = r.growth;
@@ -202,15 +204,9 @@ export function Evidence() {
   const falseAlarms = benign.filter((b) => b.false_alarm === true);
   const benignKnown = benign.filter((b) => b.false_alarm != null).length;
   const costExt = extent((gd?.cost ?? []).map((c) => c.on_over_off));
+  // “怎么测的”：评测汇总给的测法，加上代价那一项是怎么量的（代价本身的数字写在图下的正文里）
   const gdNote =
-    [
-      gd?.note,
-      costExt && gd
-        ? `开着 Guardian 与关着相比，${gd.cost.length} 项写入与元数据负载的吞吐变化在 ${signedPct(costExt[0] - 1)} 到 ${signedPct(costExt[1] - 1)} 之间${gd.cost_reps != null ? `（各 ${gd.cost_reps} 次交替测量的中位数）` : ''}：有的略慢，有的略快。`
-        : null,
-    ]
-      .filter(Boolean)
-      .join('') || undefined;
+    [gd?.note, costExt && gd && gd.cost_reps != null ? `Guardian 开与关的代价：两种配置各 ${gd.cost_reps} 次交替测量，取中位数。` : null].filter(Boolean).join('') || undefined;
 
   // ---------------------------------------------------------------- 性能：开销分解、真实负载、线程数与调度提示
   const tp = r.throughput;
@@ -301,8 +297,11 @@ export function Evidence() {
         <header class="sec__head">
           <h2 class="sec__title">实测证据</h2>
           <p class="sec__lead">
-            同一台服务器、同一版内核上测出来的结果，数字全部取自评测汇总 <span class="code">{r.source}</span>
-            。先看它对不对、崩溃之后丢不丢数据，再看回到过去有多快、留着全部历史要占多少空间、Guardian 拦得住什么又拦不住什么，最后是代价：它比原生文件系统慢多少，慢在哪里。
+            {'同一台服务器、同一版内核上测出来的结果，数字全部取自评测汇总。先看它对不对、崩溃之后丢不丢数据，再看回到过去有多快、留着全部历史要占多少空间、Guardian 拦得住什么又拦不住什么，最后是代价：它比原生文件系统慢多少，慢在哪里。想知道某张图是怎么量的，点它标题旁的“怎么测的”；测试机与被测版本在'}
+            <a class="ev-lead__link" href="#ev-conditions" onClick={() => setCondOpen(true)}>
+              本节末尾
+            </a>
+            {'。'}
           </p>
         </header>
 
@@ -336,29 +335,6 @@ export function Evidence() {
             </p>
           </div>
         )}
-
-        <dl class="ev-env" aria-label="测试环境">
-          <div class="ev-env__title">
-            <Ic.Server size={15} />
-            测试环境
-          </div>
-          {envItems
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd>{v}</dd>
-              </div>
-            ))}
-          {/* 生成日期只在已有实测数据时才有意义 */}
-          {!allPlaceholder && r.generated_at && (
-            <div>
-              <dt>数据生成于</dt>
-              <dd>{r.generated_at.slice(0, 10)}</dd>
-            </div>
-          )}
-        </dl>
-        {env.notes && <p class="ev-env__notes">{env.notes}。</p>}
 
         <div class="ev-grid">
           <Region
@@ -415,6 +391,7 @@ export function Evidence() {
               <>
                 这些问题是内核自带的测试没有抓到，由独立的评测、真实使用或对数据的复核抓到的。
                 {!fxPh && fxCounted.length > 0 && `其中 ${fxCounted.length} 项有一个最要紧的计数，${fxCleared.length} 项在当前版本上降了下来；其余的是性能指标，列出之前与之后。`}
+                每张卡片两边的版本号，是那一次测量所用的版本。
               </>
             }
             note={fx?.note}
@@ -499,7 +476,7 @@ export function Evidence() {
             sub={
               <>
                 这是设计上的取舍，也是目前最大的局限：内存跟着文件数和版本数一起涨。
-                {rc?.rss_bytes_per_file != null && !rcPh && `按最小与最大两个规模之差估算，每多一个文件约多占 ${fmtBytes(rc.rss_bytes_per_file)}。`}
+                {rc?.rss_bytes_per_file != null && !rcPh && `按最小与最大两个规模之差估算，每多一个文件约多占 ${fmtBytes(rc.rss_bytes_per_file)}（含块缓存里的内容，是上界）。`}
                 {dm &&
                   !rcPh &&
                   `${dmBeyondTable ? '表外还有一个更大的数：' : ''}真实工具负载那一轮${dm.versions != null ? `留下 ${fmtNum(dm.versions)} 个版本，` : ''}结束时守护进程占 ${fmtMib(dm.rewindfs.last_mb)}（见下面的“真实负载耗时”）。`}
@@ -542,8 +519,21 @@ export function Evidence() {
               { label: spFocus?.label ?? 'RewindFS', color: METHOD_COLORS.focus, note: 'RewindFS 实际使用的方式' },
               { label: '其余方式', color: METHOD_COLORS.other, note: '对照' },
             ]}
-            note={spNote}
-            chart={sp && <MethodBars group={sp} />}
+            note={sp?.note}
+            chart={
+              sp && (
+                <>
+                  <MethodBars group={sp} />
+                  {/* 分区是有代价的：这是一个结果，写在图下的正文里，不收进“怎么测的” */}
+                  {spLossExt && !spPh && (
+                    <p class="ev-sp__why" id="ev-space-region">
+                      <b>分区的代价：</b>
+                      {`RewindFS 先把文件切成定长的区，再在每个区里做内容定义分块。与不分区的 FastCDC 相比，合计倍数低了 ${range(spLossExt, (v) => fmtPct(v, 1))}（${spRegionLoss.length} 份语料测了这个对照，数字见表格视图）。`}
+                    </p>
+                  )}
+                </>
+              )
+            }
             table={sp && <MethodTables group={sp} />}
           />
 
@@ -621,7 +611,7 @@ export function Evidence() {
                 </>
               )
             }
-            sub={`“写法”变化的是数据怎样送进文件、由谁来写、写得多快；每种重复几次，每次用全新的挂载。${never.length > 0 ? '检测不到的写法没有告警，被改写的文件事后用 restore 找回。' : ''}同一套阈值下再跑正常的负载，看它会不会误伤。`}
+            sub={`“写法”变化的是数据怎样送进文件、由谁来写、写得多快；每种重复几次，每次用全新的挂载。“拦住之前改写的文件数”数到第一次写入被拒绝为止；“恢复后丢失”是恢复之后仍与参考副本不一致的文件数。${never.length > 0 ? '检测不到的写法没有告警，被改写的文件事后用 restore 找回。' : ''}同一套阈值下再跑正常的负载，看它会不会误伤。`}
             note={gdNote}
             chart={
               gd && (
@@ -630,6 +620,12 @@ export function Evidence() {
                     {forms.length > 0 ? <GuardianForms rows={forms} minFiles={GUARD_DEFAULTS.min_files} /> : <p class="ev-inline-missing">各种写法的检出结果没有测。</p>}
                     {gd.multi_alert && <MultiAlertNote m={gd.multi_alert} />}
                     {gd.weak_signature && <WeakSignatureNote w={gd.weak_signature} />}
+                    {costExt && (
+                      <p class="ev-gd__why" id="ev-guardian-cost">
+                        <b>开着 Guardian 的代价：</b>
+                        {`与关着相比，${gd.cost.length} 项写入与元数据负载的吞吐变化在 ${signedPct(costExt[0] - 1)} 到 ${signedPct(costExt[1] - 1)} 之间：有的略慢，有的略快。`}
+                      </p>
+                    )}
                   </div>
                   <div class="ev-gd__benign">
                     {benign.length > 0 ? (
@@ -769,7 +765,9 @@ export function Evidence() {
                   TOPIC.micro
                 ))
               }
-              sub="把“橙色那一段”拆开来量：不经过 FUSE，直接调用内核库，一个线程。文本数据要真的去压；随机数据压不动，LZ4 自己很快就放过去，实际写入时更是先看熵、直接跳过压缩，所以两列差得很远。"
+              sub={`把“橙色那一段”拆开来量：不经过 FUSE，直接调用内核库，一个线程。文本数据要真的去压；随机数据压不动，LZ4 自己很快就放过去，实际写入时更是先看熵、直接跳过压缩，所以两列差得很远。${
+                mc && !mcPh && mc.lz4_ratio.length > 0 ? `LZ4 的压缩率：${mc.lz4_ratio.map((q) => `${q.label} ${q.ratio.toFixed(2)}×`).join('，')}。` : ''
+              }`}
               note={mc?.note}
               chart={mc && <MicroTable group={mc} />}
             />
@@ -812,6 +810,12 @@ export function Evidence() {
               wl && (
                 <>
                   <RatioBars rows={wl.rows} systems={r.systems} focus={focus} baseline={baseline} />
+                  {wl.consistent && !wlPh && (
+                    <p class="ev-wl__why" id="ev-workloads-compat">
+                      <b>这同时是兼容性测试：</b>
+                      每个负载的结果逐项核对过（目录树、git 提交哈希、程序输出、sqlite 查询），三类对象完全一致。
+                    </p>
+                  )}
                   {dm && <DaemonMemoryNote m={dm} kinds={wl.rows.length} />}
                 </>
               )
@@ -860,7 +864,7 @@ export function Evidence() {
               sub={
                 <>
                   同样的代码，跑在多高的频率上。服务器按负载调频{th && th.governors.length ? `（${th.governors.join('、')}）` : ''}：FUSE
-                  请求被轮流派给守护进程的各个线程，每个线程都不够忙，所在的核心就一直停在低频。守护进程给自己的线程加上调度提示之后，核心才升到高频。
+                  请求被轮流派给守护进程的各个线程，每个线程都不够忙，所在的核心就一直停在低频。守护进程给自己的线程加上调度提示（uclamp.min）之后，核心才升到高频。
                   {!thPh && thUnsolved && th && (
                     <>
                       {' '}
@@ -879,6 +883,50 @@ export function Evidence() {
 
           <Replay />
         </div>
+
+        <Disclosure class="ev-cond" id="ev-conditions" summary="测试条件与原始数据" open={condOpen} onToggle={setCondOpen}>
+          <dl class="ev-cond__env" aria-label="测试环境">
+            {envItems
+              .filter(([, v]) => v)
+              .map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+          </dl>
+          {env.notes && <p>{env.notes}。</p>}
+          <p>
+            {'这一节的数字全部取自评测汇总 '}
+            <span class="code">{r.source}</span>
+            {/* 生成日期只在已有实测数据时才有意义 */}
+            {!allPlaceholder && r.generated_at ? `（生成于 ${r.generated_at.slice(0, 10)}）` : ''}
+            {'：转换时只搬运、不推算，比率与倍数由页面从原始计数算出。各图的测法，点标题旁的“怎么测的”。'}
+          </p>
+          {casts.length > 0 && (
+            <>
+              <p>
+                {`“真机回放”的 ${casts.length} 段是${casts.every((c) => c.mounted) ? '在这台服务器的真实挂载点上' : '在这台服务器上'}录下的终端（asciicast v2），未经剪辑，只压缩了等待时间：`}
+              </p>
+              <ul class="ev-cond__casts">
+                {casts.map((c) => (
+                  <li key={c.name}>
+                    {`${c.title}：`}
+                    <span class="code">{c.file}</span>
+                    {c.when && (
+                      <>
+                        {'，录制于 '}
+                        <time dateTime={c.when.iso}>{c.when.text}</time>
+                      </>
+                    )}
+                    {`，时长 ${c.duration}`}
+                    {c.rawDuration && `（录制时 ${c.rawDuration}）`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Disclosure>
       </div>
     </section>
   );
