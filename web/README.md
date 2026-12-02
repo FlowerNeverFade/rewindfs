@@ -161,7 +161,7 @@ src/
     problem/            三类事故（事实取自 src/data/background.ts）
     playground/         驾驶舱：时间轴、文件树、文件查看器、终端、操作流、Guardian、存储；scenarios.ts 是三个场景的脚本；
                         LiveBar / Latency / perf.ts / DaemonNotice 只在实时模式下用到
-    how/                原理五章：write() 的旅程、写入流水线、CDC 实验台、版本链、Guardian 实验台（四种正常的工作 + 四种攻击手法；GuardRules 是它下面的计分规则表）
+    how/                原理五章：一次 write() 的处理过程、写入流水线、CDC 实验台、版本链、Guardian 实验台（四种正常的工作 + 四种攻击手法；GuardRules 是它下面的计分规则表）
     evidence/           实测证据（全部数据驱动）：charts/ 里是正确性账本（Checks）、时间旅行折线（LineChart）、资源表（Resources）、
                         分块方式对比（MethodBars）、逐版本增长（Growth）、Guardian 的写法表与良性负载表，
                         “发现、修复、复测”证据带（Fixes），

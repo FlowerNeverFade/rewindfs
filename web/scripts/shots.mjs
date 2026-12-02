@@ -131,7 +131,7 @@ try {
     await scrollTo(page, '#how-journey', 70);
     await stepTo('#how-journey', 5);
     await sleep(900);
-    await shot(page, '40-how-journey.png', '原理 · 一次 write() 的旅程：FUSE 请求在内核与用户态之间的往返');
+    await shot(page, '40-how-journey.png', '原理 · 一次 write() 的处理过程：FUSE 请求在内核与用户态之间的往返');
     await scrollTo(page, '#how-pipeline', 70);
     await stepTo('#how-pipeline', 4);
     await sleep(900);

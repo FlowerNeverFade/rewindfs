@@ -7,7 +7,7 @@ import { Mvcc } from './Mvcc';
 import { GuardLab } from './GuardLab';
 
 const CHAPTERS: [id: string, label: string][] = [
-  ['how-journey', '一次 write() 的旅程'],
+  ['how-journey', '一次 write() 的处理过程'],
   ['how-pipeline', '写入流水线'],
   ['how-cdc', '内容定义分块'],
   ['how-mvcc', '版本链与生存区间'],
@@ -34,7 +34,7 @@ export function HowItWorks() {
 
         <Chapter
           id="how-journey"
-          title="一次 write() 的旅程"
+          title="一次 write() 的处理过程"
           lead={
             <>
               FUSE 让文件系统可以写成一个普通进程。代价是：每个请求都要从内核绕到用户态再回来。一步一步看这条路，以及 RewindFS 怎么把绕路的次数压到最少。
