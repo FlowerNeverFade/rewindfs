@@ -24,7 +24,7 @@
 
 ## 使用示例
 
-下面是**真实挂载上的真实终端输出**（完整记录见 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)）。
+下面是在真实挂载点上运行的终端输出（完整记录见 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)）。
 
 **① 手滑删光，倒带回来**
 
@@ -99,8 +99,8 @@ $ rewind guard rollback 2
 
 以上输出取自 [`docs/demo-transcript.txt`](docs/demo-transcript.txt)，由 [`scripts/demo.sh`](scripts/demo.sh) 在真实挂载点上生成，可以自己重跑（摘录时 `…` 表示省略，`ls` 的多行输出并成了一行，命令后面的 `#` 注释是加的）。
 
-不想装任何东西也能体验：用浏览器打开 [`web/dist/index.html`](web/dist/index.html)（单文件、可离线）。
-页面里跑的不是动画，而是**同一份 Rust 内核编译成的 WebAssembly**。
+也可以直接用浏览器打开 [`web/dist/index.html`](web/dist/index.html)（单个文件，不需要联网）。
+页面里运行的是同一份 Rust 内核代码编译成的 WebAssembly。
 
 ## 快速开始
 
@@ -123,7 +123,7 @@ rewind umount ~/work
 展示网页里的内核是同一份代码编译成的 WebAssembly：`bash scripts/build-wasm.sh`
 （即 `cargo build -p rewind-wasm --target wasm32-unknown-unknown --profile wasm`，产物约 0.7 MiB、0 个导入），然后在 `web/` 下 `npm run build` 得到单文件的 `web/dist/index.html`。
 
-不想装 Rust 也可以：`bash scripts/release.sh` 会构建一个静态链接（musl）的 `rewind`，约 2.4 MB，拷到任何装有 fuse3 的 x86-64 Linux 上就能运行。
+不安装 Rust 的话，可以用 `bash scripts/release.sh` 会构建一个静态链接（musl）的 `rewind`，约 2.4 MB，拷到任何装有 fuse3 的 x86-64 Linux 上就能运行。
 
 常用命令（`rewind help` 有完整清单，时刻可以写成 `5m`、`@1042`、`16:30`、`2026-12-01T16:00:00` 或标签名）：
 
@@ -147,7 +147,7 @@ rewind gc --keep 7d                                        只保留最近一段
 
 | 机制 | 说明 | 源码 |
 |---|---|---|
-| MVCC 元数据 | 每个 inode 一条版本链，目录项带 `[born, died)` 生存区间。回到时刻 *S* 只是把“取最新”换成“取 seq ≤ S 的最后一个”，所以快照是 O(1) 的——根本不用做。 | [`state.rs`](crates/rewind-core/src/state.rs) |
+| MVCC 元数据 | 每个 inode 一条版本链，目录项带 `[born, died)` 生存区间。回到时刻 *S* 只是把“取最新”换成“取 seq ≤ S 的最后一个”，所以快照是 O(1) 的，不需要额外创建。 | [`state.rs`](crates/rewind-core/src/state.rs) |
 | 写入流水线 | 写缓冲 → 4 MiB 逻辑区 → FastCDC 切块 → BLAKE3 → 去重 → LZ4 → 追加进段文件。耗时的部分在读锁下并行，真正互斥的提交只是一次元数据更新加一条日志。 | [`wbuf.rs`](crates/rewind-core/src/wbuf.rs) [`cdc.rs`](crates/rewind-core/src/cdc.rs) [`fs.rs`](crates/rewind-core/src/fs.rs) |
 | 增量重分块 | 改文件中间的 100 字节，只重算附近几个块，结果与“从头完整分块”逐块相同（有随机测试证明）。 | [`wbuf.rs`](crates/rewind-core/src/wbuf.rs) |
 | 内容寻址块仓库 | 只追加的段文件 + CRC + 内存索引 + CLOCK 缓存 + 日志结构式的段清理。 | [`chunkstore.rs`](crates/rewind-core/src/chunkstore.rs) |
@@ -187,7 +187,7 @@ bash scripts/workload.sh target/release/rewind /tmp/rw-wl ~/.cargo/registry/src/
 - **时间旅行**：100,000 个文件被 `rm -rf` 之后，恢复用时 1.48 s，恢复过程新写入的数据 0 字节；打一个标签约 2.5 ms，与文件数无关。
 - **空间**：Linux 6.6.1–6.6.5 五个版本的源码树整棵覆盖写入，逻辑 6.30 GiB，数据块落盘 0.43 GiB（去重 5.3×、LZ4 2.8×、合计 14.8×）；连同日志与索引，数据目录共 0.58 GiB。
 - **Guardian**：13 种批量覆写形态里 12 种每次都被拦住，拦住之前最多 20 个文件被改写；没有每次拦住的是“每 10 秒 1 个文件（比检测窗口还慢）”。所有试验（含没拦住的）恢复之后丢失 0 个文件。12 种良性负载里 1 种被误报。
-- **性能**：代价是真实的。真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 1.1×–6.9×，其中大头是 FUSE 机制本身：与一个什么都不做的 FUSE 透传文件系统相比，RewindFS 从持平（cargo 一项是 0.93×，以计算为主）到慢 60%（sqlite）。内存盘上 1 MiB 块顺序写文本数据，RewindFS 314 MiB/s，纯 FUSE 透传 596 MiB/s，原生 tmpfs 2,593 MiB/s；最吃亏的是每次写都 fsync 的小块写，详见评测报告第 3 节。
+- **性能**：真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 1.1×–6.9×，其中大头是 FUSE 机制本身：与一个什么都不做的 FUSE 透传文件系统相比，RewindFS 从持平（cargo 一项是 0.93×，以计算为主）到慢 60%（sqlite）。内存盘上 1 MiB 块顺序写文本数据，RewindFS 314 MiB/s，纯 FUSE 透传 596 MiB/s，原生 tmpfs 2,593 MiB/s；最吃亏的是每次写都 fsync 的小块写，详见评测报告第 3 节。
 
 ![开销分解：FUSE 机制与 RewindFS 自己的工作各占多少](bench/figures/perf-overview-tmpfs.light.png)
 

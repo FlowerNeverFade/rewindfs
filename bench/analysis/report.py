@@ -222,7 +222,7 @@ def conclusions(s):
         own = own_cost_text(rwr)
         real = (f"真实工具负载（解包内核源码、git、cargo、sqlite、cp）比原生内存盘慢 {min(rn):.1f}×–{max(rn):.1f}×，其中大头是 FUSE 机制本身："
                 f"与一个什么都不做的 FUSE 透传文件系统相比，RewindFS {own}。") if rn and own else ""
-        bullets.append(f"**性能**：代价是真实的。{real}内存盘上 1 MiB 块顺序写文本数据，RewindFS {n(seq['rewind'])} MiB/s，纯 FUSE 透传 {n(seq['passthru'])} MiB/s，原生 tmpfs {n(seq['native'])} MiB/s；"
+        bullets.append(f"**性能**：{real}内存盘上 1 MiB 块顺序写文本数据，RewindFS {n(seq['rewind'])} MiB/s，纯 FUSE 透传 {n(seq['passthru'])} MiB/s，原生 tmpfs {n(seq['native'])} MiB/s；"
                        "最吃亏的是每次写都 fsync 的小块写，详见第 3 节。")
     return bullets
 
