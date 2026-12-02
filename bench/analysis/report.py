@@ -236,7 +236,7 @@ def build(s, results_dir):
     rw, sp, tt, g, res = s.get("realworld") or {}, s.get("space") or {}, s.get("timetravel") or {}, s.get("guardian") or {}, s.get("resources") or {}
 
     r.p("# RewindFS 测试与评测报告",
-        f"> 本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（{s.get('generated_at', '?')}），"
+        f"本报告由 `bench/analysis/report.py` 从 [`results/summary.json`](results/summary.json) 生成（{s.get('generated_at', '?')}），"
         f"其中的数字没有一个是手抄的。被测版本：**{ver}**。数据状态：`{s.get('status')}`"
         + (f"（{s.get('status_note')}）" if s.get("status_note") else "") + "。方法学、机器与复现步骤见 [`README.md`](README.md)。",
         f"机器：{m.get('sockets', '?')} × {m.get('cpu_model', '?')}（{m.get('threads', '?')} 个逻辑核）、{m.get('mem_total_gb', '?')} GB 内存、"
