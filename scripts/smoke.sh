@@ -62,7 +62,8 @@ check "old version via rewind cat"      "[ \"\$SUM1\" = \"\$($REWIND cat proj/bl
 
 echo "== scenario 1: rm -rf, then rewind"
 BEFORE=$(cd proj && find . -type f | sort | xargs sha256sum | sha256sum)
-sleep 1.2
+# 至少等 2 秒以上再删：下面要看“2 秒前”，那一刻项目必须已经建好（机器快时，前面的步骤可能不到 1 秒就做完了）。
+sleep 2.2
 rm -rf proj
 check "project is gone"                 "[ ! -e proj ]"
 check "…but still there 2 seconds ago"  "[ -f .rewind/at/2s/proj/src/main.rs ]"
