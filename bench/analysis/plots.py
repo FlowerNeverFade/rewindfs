@@ -119,7 +119,7 @@ def fig_perf_seq(d, mode, backend):
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: T.fmt_num(v) if v else "0"))
     axes[0].set_ylabel("吞吐（MiB/s）", fontsize=9.5)
     T.frame(fig, t, f"顺序读写吞吐 · {BACKEND_NAME[backend]}",
-            "1 GiB 文件、单线程。写吞吐计入 fsync 与 close；读之前丢弃 FUSE 层缓存" + ("并把后备文件逐出页缓存" if backend == "nvme" else "") + "。",
+            "1 GiB 文件、单线程。写吞吐计入 fsync 与 close；读之前丢弃 FUSE 层缓存" + ("并把后备文件逐出页缓存" if backend == "nvme" else "") + "。柱 = 中位数，细线 = 四分位距。",
             series_entries(t, kinds, backend), d.footer)
     return T.save(fig, f"perf-seq-{backend}", mode, table, ["panel", "bs", "kind", "median", "q1", "q3", "n", "unit"])
 
@@ -151,7 +151,7 @@ def fig_perf_rand(d, mode, backend):
         ax.set_title(title, loc="left", fontsize=10.5, color=t["text0"], pad=10)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: T.fmt_num(v) if v else "0"))
     axes[0].set_ylabel("每秒操作数（IOPS）", fontsize=9.5)
-    T.frame(fig, t, f"4 KiB 随机读写 · {BACKEND_NAME[backend]}", "1 GiB 文件、单线程。", series_entries(t, kinds, backend), d.footer)
+    T.frame(fig, t, f"4 KiB 随机读写 · {BACKEND_NAME[backend]}", "1 GiB 文件、单线程。柱 = 中位数，细线 = 四分位距。", series_entries(t, kinds, backend), d.footer)
     return T.save(fig, f"perf-rand-{backend}", mode, table, ["panel", "kind", "median", "q1", "q3", "n", "unit", "lat_p50_us", "lat_p99_us"])
 
 

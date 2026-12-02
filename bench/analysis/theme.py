@@ -179,7 +179,11 @@ LEFT_IN = 0.42
 
 
 def frame(fig, t, title, subtitle=None, legend_entries=None, footer=None):
-    """左对齐的标题 + 说明性副标题 + 图例 + 页脚（数据来源与条件）。返回图例下方的可用上边界（英寸）。"""
+    """左对齐的标题 + 说明性副标题 + 图例。返回图例下方的可用上边界（英寸）。
+
+    图里不印“数据来源 / 测试机 / 版本”这类页脚小字（footer 参数保留只为兼容调用处，不再绘制）：
+    出处与测试条件写在评测报告的正文里。
+    """
     w, h = fig.get_size_inches()
     x = LEFT_IN / w
     fig.text(x, 1 - HEAD_TITLE / h, title, fontsize=14.5, fontweight="bold", color=t["text0"], ha="left", va="center")
@@ -191,8 +195,6 @@ def frame(fig, t, title, subtitle=None, legend_entries=None, footer=None):
         y = HEAD_LEGEND if subtitle else HEAD_SUB
         legend(fig, t, legend_entries, loc="center left", bbox_to_anchor=(x, 1 - y / h))
         used = y + 0.2
-    if footer:
-        fig.text(x, 0.13 / h, footer, fontsize=8.0, color=t["text2"], ha="left", va="center")
     return used
 
 
@@ -225,12 +227,19 @@ def fmt_num(v, digits=3):
     return f"{v:.2f}"
 
 
+FOOT_STRIP_IN = 0.20       # 原页脚所占的高度（英寸）
+
+
 def save(fig, fig_id, mode, table=None, header=None):
     """保存为 <id>.<mode>.svg / .png；浅色模式下顺带写出该图的数据表（figures/data/<id>.csv）。"""
     os.makedirs(FIGDIR, exist_ok=True)
     base = os.path.join(FIGDIR, f"{fig_id}.{mode}")
-    fig.savefig(base + ".svg")
-    fig.savefig(base + ".png", dpi=200)
+    # 各图的下边距原先给页脚留了位置；页脚不画了，把那一条裁掉
+    from matplotlib.transforms import Bbox
+    w, h = fig.get_size_inches()
+    box = Bbox.from_extents(0, FOOT_STRIP_IN, w, h)
+    fig.savefig(base + ".svg", bbox_inches=box)
+    fig.savefig(base + ".png", dpi=200, bbox_inches=box)
     plt.close(fig)
     if table is not None and mode == "light":
         os.makedirs(os.path.join(FIGDIR, "data"), exist_ok=True)

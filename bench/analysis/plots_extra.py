@@ -201,7 +201,7 @@ def fig_timetravel_scale(d, mode):
         last = yy
     big = sizes[str(ns[-1])].get("restore_all") or {}
     T.frame(fig, t, "回到过去要多久",
-            f"恢复 {big.get('restored_files', 0):,} 个文件约 {big.get('ms', {}).get('median', 0) / 1000:.1f} 秒，新写入的数据 {big.get('new_data_bytes', 0)} 字节：恢复只是让目录项重新指向已有的版本。"
+            f"恢复 {big.get('restored_files', 0):,} 个文件约 {big.get('ms', {}).get('median', 0) / 1000:.1f} 秒，新写入的数据 {big.get('new_data_bytes', 0)} 字节：恢复只是让目录项重新指向已有的版本。各点为中位数。"
             if big else None, None, _footer(d, "timetravel", " · 点 = 中位数（含客户端启动约 3 ms）"))
     return T.save(fig, "timetravel-scale", mode, table, ["operation", "files", "median_ms", "q1_ms", "q3_ms", "n"])
 
